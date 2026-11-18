@@ -1,0 +1,114 @@
+-- Multitool core: module registry, saved settings, slash commands.
+local ADDON_NAME, ns = ...
+
+local Multitool = {}
+ns.Multitool = Multitool
+_G.Multitool = Multitool
+
+local modules = {}   -- name -> module table
+local order = {}     -- registration order
+
+local function print_(msg)
+    print("|cff33ccffMultitool|r: " .. tostring(msg))
+end
+Multitool.Print = print_
+
+-- Register a module. Fields (all optional except name):
+--   desc      short description shown in /mt list
+--   defaults  table merged into MultitoolDB.modules[name].settings
+--   OnInit    called once at PLAYER_LOGIN, after settings are loaded
+--   OnEnable  called when the module becomes active
+--   OnDisable called when the module is turned off (undo hooks/frames here)
+function Multitool:RegisterModule(name, mod)
+    if modules[name] then
+        error("Multitool: module '" .. name .. "' already registered", 2)
+    end
+    mod.name = name
+    modules[name] = mod
+    order[#order + 1] = name
+    return mod
+end
+
+function Multitool:GetModule(name) return modules[name] end
+
+local function modState(name)
+    local db = MultitoolDB.modules
+    db[name] = db[name] or { enabled = true, settings = {} }
+    return db[name]
+end
+
+function Multitool:IsEnabled(name)
+    return MultitoolDB and modState(name).enabled
+end
+
+-- Settings table for a module, with its defaults filled in.
+function Multitool:GetSettings(name)
+    return modState(name).settings
+end
+
+function Multitool:SetEnabled(name, enabled)
+    local mod = modules[name]
+    if not mod then return false end
+    local st = modState(name)
+    if st.enabled == enabled then return true end
+    st.enabled = enabled
+    if enabled then
+        if mod.OnEnable then mod:OnEnable() end
+    else
+        if mod.OnDisable then mod:OnDisable() end
+    end
+    return true
+end
+
+local function initModules()
+    for _, name in ipairs(order) do
+        local mod = modules[name]
+        local st = modState(name)
+        for k, v in pairs(mod.defaults or {}) do
+            if st.settings[k] == nil then st.settings[k] = v end
+        end
+        mod.settings = st.settings
+        if mod.OnInit then mod:OnInit() end
+        if st.enabled and mod.OnEnable then mod:OnEnable() end
+    end
+end
+
+local frame = CreateFrame("Frame")
+frame:RegisterEvent("PLAYER_LOGIN")
+frame:SetScript("OnEvent", function()
+    MultitoolDB = MultitoolDB or {}
+    MultitoolDB.modules = MultitoolDB.modules or {}
+    initModules()
+end)
+
+-- Slash commands: /mt, /multitool
+SLASH_MULTITOOL1 = "/mt"
+SLASH_MULTITOOL2 = "/multitool"
+SlashCmdList["MULTITOOL"] = function(input)
+    local cmd, arg = (input or ""):match("^%s*(%S*)%s*(.-)%s*$")
+    cmd = cmd:lower()
+
+    if cmd == "list" or cmd == "" then
+        if #order == 0 then print_("no modules registered") end
+        for _, name in ipairs(order) do
+            local state = Multitool:IsEnabled(name) and "|cff00ff00on|r" or "|cffff4444off|r"
+            print_(("%s [%s] %s"):format(name, state, modules[name].desc or ""))
+        end
+        print_("usage: /mt list | on <module> | off <module> | toggle <module>")
+    elseif cmd == "on" or cmd == "off" or cmd == "toggle" then
+        local name
+        for n in pairs(modules) do
+            if n:lower() == arg:lower() then name = n break end
+        end
+        if not name then
+            print_("unknown module '" .. arg .. "'")
+            return
+        end
+        local want
+        if cmd == "toggle" then want = not Multitool:IsEnabled(name) else want = (cmd == "on") end
+        Multitool:SetEnabled(name, want)
+        print_(name .. (want and " enabled" or " disabled"))
+    else
+        print_("unknown command '" .. cmd .. "' (try /mt list)")
+    end
+end

@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: Multitool
+## Notes: Grab-bag of small quality-of-life modules.
+## Author: Cliff
+## Version: 0.1.0
+## SavedVariables: MultitoolDB
+
+Core.lua
+Modules\Example.lua

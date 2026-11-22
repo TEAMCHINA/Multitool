@@ -81,8 +81,9 @@ frame:SetScript("OnEvent", function()
     initModules()
 end)
 
--- Slash commands: /mt, /multitool
-SLASH_MULTITOOL1 = "/mt"
+-- Slash commands: /mtool, /multitool
+-- Not "/mt": Blizzard's built-in /mt (maintank) shadows it.
+SLASH_MULTITOOL1 = "/mtool"
 SLASH_MULTITOOL2 = "/multitool"
 SlashCmdList["MULTITOOL"] = function(input)
     local cmd, arg = (input or ""):match("^%s*(%S*)%s*(.-)%s*$")
@@ -94,7 +95,7 @@ SlashCmdList["MULTITOOL"] = function(input)
             local state = Multitool:IsEnabled(name) and "|cff00ff00on|r" or "|cffff4444off|r"
             print_(("%s [%s] %s"):format(name, state, modules[name].desc or ""))
         end
-        print_("usage: /mt list | on <module> | off <module> | toggle <module>")
+        print_("usage: /mtool list | on <module> | off <module> | toggle <module>")
     elseif cmd == "on" or cmd == "off" or cmd == "toggle" then
         local name
         for n in pairs(modules) do
@@ -109,6 +110,6 @@ SlashCmdList["MULTITOOL"] = function(input)
         Multitool:SetEnabled(name, want)
         print_(name .. (want and " enabled" or " disabled"))
     else
-        print_("unknown command '" .. cmd .. "' (try /mt list)")
+        print_("unknown command '" .. cmd .. "' (try /mtool list)")
     end
 end

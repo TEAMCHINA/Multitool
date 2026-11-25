@@ -9,3 +9,5 @@ Core.lua
 Modules\Example.lua
 Modules\GroupFinder.lua
 Modules\Fishing.lua
+Modules\MacroIconData.lua
+Modules\MacroIcons.lua

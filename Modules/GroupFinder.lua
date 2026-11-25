@@ -11,6 +11,8 @@ local GroupFinder = Multitool:RegisterModule("GroupFinder", {
         roles = { TANK = true, HEALER = true, DAMAGER = true },
         sortBy = "role",
         showLocation = true,
+        minLevel = 0,  -- 0 = no minimum
+        classes = {},  -- CLASSFILE = false for hidden classes; missing = shown
     },
 })
 
@@ -230,7 +232,43 @@ end
 -- Role filter / sort for LFGBrowseFrame
 ---------------------------------------------------------------------------
 local ROLES = { "TANK", "HEALER", "DAMAGER" }
-local ROLE_LABEL = { TANK = "T", HEALER = "H", DAMAGER = "D" }
+-- Plain role icons (no circular frame): the LFG role sheet, 256x256 with 66px cells.
+-- Cell positions are the ones Details uses for the same sheet. (The PORTRAITROLES sheet is the
+-- circular one, so it's not used here.)
+local ROLE_SHEET = "Interface\\LFGFrame\\UI-LFG-ICON-ROLES"
+local ROLE_COORDS = {
+    TANK = { 0 / 256, 66 / 256, 67 / 256, 132 / 256 },
+    HEALER = { 67 / 256, 132 / 256, 0 / 256, 66 / 256 },
+    DAMAGER = { 67 / 256, 132 / 256, 67 / 256, 132 / 256 },
+}
+local ROLE_NOUN = { TANK = "tanks", HEALER = "healers", DAMAGER = "DPS" }
+
+-- Both Blizzard role sheets have a circular frame, so the plain icons come from BigWigs' own
+-- role art (used in place; its license doesn't allow copying). Without BigWigs installed we
+-- fall back to the circled sheet.
+local BIGWIGS_ICONS = {
+    TANK = "Interface\\AddOns\\BigWigs\\Media\\Icons\\Menus\\Role_Tank",
+    HEALER = "Interface\\AddOns\\BigWigs\\Media\\Icons\\Menus\\Role_Healer",
+    DAMAGER = "Interface\\AddOns\\BigWigs\\Media\\Icons\\Menus\\Role_Damage",
+}
+
+local function bigWigsInstalled()
+    if C_AddOns and C_AddOns.DoesAddOnExist then
+        return C_AddOns.DoesAddOnExist("BigWigs")
+    end
+    local getInfo = (C_AddOns and C_AddOns.GetAddOnInfo) or GetAddOnInfo
+    return getInfo and getInfo("BigWigs") ~= nil
+end
+
+local function setRoleIcon(tex, role)
+    if bigWigsInstalled() then
+        tex:SetTexture(BIGWIGS_ICONS[role])
+        tex:SetTexCoord(0, 1, 0, 1)
+    else
+        tex:SetTexture(ROLE_SHEET)
+        tex:SetTexCoord(unpack(ROLE_COORDS[role]))
+    end
+end
 local ROLE_PRIORITY = { TANK = 1, HEALER = 2, DAMAGER = 3 }
 local SORTS = { "default", "role", "level" }
 
@@ -239,7 +277,11 @@ local hooked = false     -- UpdateResultList hook installed
 local busy = false       -- re-entrancy guard
 local buttons = {}
 local sortButton
+local minTab, minBox, minBorder, minLabel   -- minimum-level tab, input, inset border, caption
+local classButton, classWindow   -- class filter button and its checkbox popup
+local updateClassUI              -- defined in createUI; syncs checkboxes and button
 local updateAllRows  -- defined below; refreshes the location labels on visible rows
+local installLocationUpdater  -- defined below; starts the periodic label refresh
 
 -- Set of roles present in a search result (group counts, or the solo player's chosen roles).
 -- Roles a solo player queued as. lfgRoles ({tank=, healer=, dps=} booleans) is the source of
@@ -277,6 +319,11 @@ local function leaderLevel(id)
     return type(p) == "table" and p.level or 0
 end
 
+local function leaderClass(id)
+    local p = C_LFGList.GetSearchResultPlayerInfo(id, 1)
+    return type(p) == "table" and p.classFilename or nil
+end
+
 local function refreshList()
     local f = _G.LFGBrowseFrame
     if f and f.UpdateResultList then f:UpdateResultList() end
@@ -289,6 +336,10 @@ local function updateButtons()
         b:SetAlpha(on and 1 or 0.4)
     end
     if sortButton then sortButton:SetText("Sort: " .. s.sortBy) end
+    if minBox and not minBox:HasFocus() then
+        minBox:SetText((s.minLevel or 0) > 0 and tostring(s.minLevel) or "")
+    end
+    if updateClassUI then updateClassUI() end
 end
 
 local function applyFilterAndSort()
@@ -318,6 +369,17 @@ local function applyFilterAndSort()
                 for role in pairs(set) do
                     if s.roles[role] then pass = true break end
                 end
+            end
+            -- Class filter, individuals only; an unknown class is let through.
+            if pass and not isGroup then
+                local class = leaderClass(id)
+                if class and s.classes and s.classes[class] == false then pass = false end
+            end
+            -- Minimum level applies to individuals only; an unknown level (0) is let through.
+            local minLevel = s.minLevel or 0
+            if pass and not isGroup and minLevel > 0 then
+                local level = leaderLevel(id)
+                if level > 0 and level < minLevel then pass = false end
             end
             if pass then
                 kept[#kept + 1] = id
@@ -358,28 +420,37 @@ local function applyFilterAndSort()
 end
 
 local function createUI(f)
-    local prev
+    -- Class filter button: the rightmost control, just above the window's top-right corner,
+    -- clear of the dropdowns. The role buttons chain to its left.
+    classButton = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    classButton:SetSize(76, 22)   -- wide enough for "9 Classes"
+    classButton:SetText("Classes")
+    classButton:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", -4, 2)
+
+    local prev = classButton
     for _, role in ipairs(ROLES) do
         local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
         b:SetSize(24, 22)
-        b:SetText(ROLE_LABEL[role])
-        if prev then
-            b:SetPoint("RIGHT", prev, "LEFT", -2, 0)
-        else
-            -- Just above the window's top-right corner, clear of the dropdowns.
-            b:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", -4, 2)
+        local icon = b:CreateTexture(nil, "OVERLAY")
+        icon:SetSize(16, 16)
+        icon:SetPoint("CENTER", b, "CENTER", 0, 0)
+        setRoleIcon(icon, role)
+        b:SetPoint("RIGHT", prev, "LEFT", -(prev == classButton and 6 or 2), 0)
+        -- Tooltip says what the button is doing right now: "Showing tanks" / "Hiding tanks".
+        local function showTip(self)
+            GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+            local showing = GroupFinder.settings.roles[role]
+            GameTooltip:SetText((showing and "Showing " or "Hiding ") .. ROLE_NOUN[role])
+            GameTooltip:Show()
         end
-        b:SetScript("OnClick", function()
+        b:SetScript("OnClick", function(self)
             local s = GroupFinder.settings
             s.roles[role] = not s.roles[role]
             updateButtons()
             refreshList()
+            showTip(self)  -- the mouse is still over the button, so refresh its tooltip
         end)
-        b:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-            GameTooltip:SetText("Show " .. role:lower() .. " listings")
-            GameTooltip:Show()
-        end)
+        b:SetScript("OnEnter", showTip)
         b:SetScript("OnLeave", function() GameTooltip:Hide() end)
         buttons[role] = b
         prev = b
@@ -398,12 +469,163 @@ local function createUI(f)
         updateButtons()
         refreshList()
     end)
+
+    -- Minimum level: empty = no minimum; digits only.
+    -- The control is a red tab, same template and height as the buttons, holding a caption
+    -- and the input. The tab itself ignores the mouse so it never shows a pressed state.
+    minTab = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    minTab:SetSize(96, 22)   -- wider on the left only: more room between the caption and the box
+    minTab:SetPoint("RIGHT", sortButton, "LEFT", -2, 0)
+    minTab:EnableMouse(false)
+    local tabLevel = minTab:GetFrameLevel()
+
+    minLabel = minTab:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    minLabel:SetPoint("LEFT", minTab, "LEFT", 10, 0)
+    minLabel:SetText("Min Lvl")
+
+    -- Small dark inset in the tab's right end: the box proper, brighter edge while typing.
+    minBorder = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    minBorder:SetSize(28, 16)
+    minBorder:SetPoint("RIGHT", minTab, "RIGHT", -10, 0)  -- 2px narrower, same center as before
+    minBorder:SetFrameLevel(tabLevel + 1)
+    minBorder:SetBackdrop({
+        bgFile = "Interface/Buttons/WHITE8x8",
+        edgeFile = "Interface/Buttons/WHITE8x8",
+        edgeSize = 1,
+    })
+    minBorder:SetBackdropColor(0, 0, 0, 0.75)
+    minBorder:SetBackdropBorderColor(0.5, 0.5, 0.5)  -- grey when not focused (like the buttons' edge)
+
+    minBox = CreateFrame("EditBox", nil, f)
+    minBox:SetPoint("TOPLEFT", minBorder, "TOPLEFT", 2, -1)
+    minBox:SetPoint("BOTTOMRIGHT", minBorder, "BOTTOMRIGHT", -2, 1)
+    minBox:SetFrameLevel(tabLevel + 2)
+    minBox:SetAutoFocus(false)
+    minBox:SetNumeric(true)
+    minBox:SetMaxLetters(2)
+    minBox:SetFontObject(GameFontHighlight)
+    minBox:SetJustifyH("CENTER")
+    minBox:SetScript("OnEditFocusGained", function() minBorder:SetBackdropBorderColor(1, 0.82, 0) end)
+    minBox:SetScript("OnEditFocusLost", function() minBorder:SetBackdropBorderColor(0.5, 0.5, 0.5) end)
+    minBox:SetScript("OnTextChanged", function(self, userInput)
+        if not userInput then return end   -- ignore our own SetText calls
+        GroupFinder.settings.minLevel = tonumber(self:GetText()) or 0
+        refreshList()
+    end)
+    minBox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    minBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+
+    -- Class filter popup: a "Select all" row, then one class-colored checkbox per class.
+    local classes = {}
+    for file, name in pairs(LOCALIZED_CLASS_NAMES_MALE or {}) do
+        classes[#classes + 1] = { file = file, name = name }
+    end
+    table.sort(classes, function(a, b) return a.name < b.name end)
+
+    local function classRGB(file)
+        local c = RAID_CLASS_COLORS and RAID_CLASS_COLORS[file]
+        if c then return c.r, c.g, c.b end
+        return 1, 1, 1
+    end
+
+    local ROW = 24
+    classWindow = CreateFrame("Frame", "MultitoolClassFilter", UIParent, "BackdropTemplate")
+    classWindow:SetSize(200, 44 + (#classes + 1) * ROW)
+    classWindow:SetPoint("TOPRIGHT", classButton, "BOTTOMRIGHT", 0, -4)
+    classWindow:SetFrameStrata("DIALOG")
+    classWindow:SetBackdrop({
+        bgFile = "Interface/DialogFrame/UI-DialogBox-Background",
+        edgeFile = "Interface/DialogFrame/UI-DialogBox-Border",
+        edgeSize = 16,
+        insets = { left = 4, right = 4, top = 4, bottom = 4 },
+    })
+    classWindow:EnableMouse(true)
+    classWindow:Hide()
+    tinsert(UISpecialFrames, "MultitoolClassFilter")  -- Esc closes it
+
+    local title = classWindow:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOP", 0, -12)
+    title:SetText("Show classes")
+    local close = CreateFrame("Button", nil, classWindow, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", 2, 2)
+
+    local checks = {}
+    local function addRow(index, label, r, g, b)
+        local cb = CreateFrame("CheckButton", nil, classWindow, "UICheckButtonTemplate")
+        cb:SetSize(24, 24)
+        cb:SetPoint("TOPLEFT", 14, -30 - (index - 1) * ROW)
+        cb:SetHitRectInsets(0, -140, 0, 0)  -- the label is clickable too
+        local text = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        text:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+        text:SetText(label)
+        text:SetTextColor(r, g, b)
+        return cb
+    end
+
+    local selectAll = addRow(1, "Select all", 1, 0.82, 0)
+    for i, c in ipairs(classes) do
+        local cb = addRow(i + 1, c.name, classRGB(c.file))
+        cb:SetScript("OnClick", function(self)
+            GroupFinder.settings.classes[c.file] = self:GetChecked() and true or false
+            updateClassUI()
+            refreshList()
+        end)
+        checks[c.file] = cb
+    end
+    selectAll:SetScript("OnClick", function(self)
+        local on = self:GetChecked() and true or false
+        for _, c in ipairs(classes) do
+            GroupFinder.settings.classes[c.file] = on
+        end
+        updateClassUI()
+        refreshList()
+    end)
+
+    function updateClassUI()
+        local s = GroupFinder.settings
+        local count = 0
+        for _, c in ipairs(classes) do
+            local shown = s.classes[c.file] ~= false
+            checks[c.file]:SetChecked(shown)
+            if shown then count = count + 1 end
+        end
+        selectAll:SetChecked(count == #classes)
+        if count == #classes then
+            classButton:SetText("Classes")   -- no filter active
+        else
+            classButton:SetText(count .. (count == 1 and " Class" or " Classes"))
+        end
+    end
+
+    classButton:SetScript("OnClick", function()
+        classWindow:SetShown(not classWindow:IsShown())
+    end)
+    classButton:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText("Showing:")
+        local any = false
+        for _, c in ipairs(classes) do
+            if GroupFinder.settings.classes[c.file] ~= false then
+                any = true
+                GameTooltip:AddLine(c.name, classRGB(c.file))
+            end
+        end
+        if not any then GameTooltip:AddLine("No classes", 0.6, 0.6, 0.6) end
+        GameTooltip:Show()
+    end)
+    classButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
     updateButtons()
 end
 
 local function setVisible(show)
     for _, b in pairs(buttons) do b:SetShown(show) end
     if sortButton then sortButton:SetShown(show) end
+    if minBox then minBox:SetShown(show) end
+    if minBorder then minBorder:SetShown(show) end
+    if classButton then classButton:SetShown(show) end
+    if classWindow and not show then classWindow:Hide() end
+    if minTab then minTab:SetShown(show) end  -- its caption is a region of the tab
 end
 
 local function trySetup()
@@ -418,12 +640,21 @@ end
 
 -- Location label: after the class icon on rows for individual players (not groups/headings).
 local function updateRow(row)
-    local text
+    local text, unknown
     if active and GroupFinder.settings.showLocation and row.resultID and row.ClassIcon then
         local info = C_LFGList.GetSearchResultInfo(row.resultID)
-        if info and (info.numMembers or 1) <= 1 then
-            local p = C_LFGList.GetSearchResultPlayerInfo(row.resultID, 1)
+        -- No info yet: fall back on which kind of data display Blizzard gave the row.
+        local solo = info and (info.numMembers or 1) <= 1
+        if not info then
+            local d = row.DataDisplay
+            solo = d and d.Solo and d.Solo:IsShown() or false
+        end
+        if solo then
+            local p = info and C_LFGList.GetSearchResultPlayerInfo(row.resultID, 1)
             text = type(p) == "table" and p.areaName or nil
+            if not text or text == "" then
+                text, unknown = "UNKNOWN...", true  -- the client hasn't given us a zone (yet)
+            end
         end
     end
     local label = row.MultitoolLocation
@@ -432,8 +663,12 @@ local function updateRow(row)
             label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             -- Same baseline as the name/level text (the icon sits 5px below it).
             label:SetPoint("BOTTOMLEFT", row.ClassIcon, "BOTTOMRIGHT", 6, 5)
-            label:SetTextColor(0.6, 0.8, 1)
             row.MultitoolLocation = label
+        end
+        if unknown then
+            label:SetTextColor(1, 0.1, 0.1)
+        else
+            label:SetTextColor(0.6, 0.8, 1)
         end
         label:SetText(text)
         label:Show()
@@ -449,16 +684,51 @@ function updateAllRows()
     end
 end
 
--- Rows are recycled while scrolling, so refresh the labels a few times a second while shown.
-local function installLocationUpdater(f)
+-- Rows are recycled while scrolling, so refresh the labels ~20 times a second while shown
+-- (only the ~7 visible rows exist, so this is cheap).
+function installLocationUpdater(f)
     local elapsed = 0
     local ticker = CreateFrame("Frame", nil, f)
     ticker:SetScript("OnUpdate", function(_, dt)
         elapsed = elapsed + dt
-        if elapsed < 0.2 then return end
+        if elapsed < 0.05 then return end
         elapsed = 0
-        pcall(updateAllRows)
+        local ok, err = pcall(updateAllRows)
+        if not ok and not GroupFinder.reportedLocError then
+            GroupFinder.reportedLocError = true  -- report once, not five times a second
+            Multitool.Print("GroupFinder location error: " .. tostring(err))
+        end
     end)
+end
+
+-- /mtgf loc: why are the location labels (not) showing?
+do
+    local orig = SlashCmdList["MTGF"]
+    SlashCmdList["MTGF"] = function(input)
+        if (input or ""):lower() ~= "loc" then return orig(input) end
+        wipe(lines)
+        local f = _G.LFGBrowseFrame
+        out(("active=%s hooked=%s showLocation=%s"):format(tostring(active), tostring(hooked),
+            tostring(GroupFinder.settings and GroupFinder.settings.showLocation)))
+        out("LFGBrowseFrame=" .. tostring(f ~= nil) .. " ScrollBox.ForEachFrame="
+            .. tostring(f and f.ScrollBox and f.ScrollBox.ForEachFrame ~= nil))
+        if f and f.ScrollBox and f.ScrollBox.ForEachFrame then
+            f.ScrollBox:ForEachFrame(function(row)
+                local label = row.MultitoolLocation
+                local ok, err = pcall(updateRow, row)
+                local info = row.resultID and C_LFGList.GetSearchResultInfo(row.resultID)
+                local p = row.resultID and C_LFGList.GetSearchResultPlayerInfo(row.resultID, 1)
+                out(("row resultID=%s ClassIcon=%s members=%s areaName=%s | updateRow ok=%s%s | label=%s shown=%s text=%s"):format(
+                    tostring(row.resultID), tostring(row.ClassIcon ~= nil),
+                    tostring(info and info.numMembers), tostring(type(p) == "table" and p.areaName),
+                    tostring(ok), ok and "" or (" err=" .. tostring(err)),
+                    tostring(row.MultitoolLocation ~= nil),
+                    tostring(row.MultitoolLocation and row.MultitoolLocation:IsShown()),
+                    tostring(row.MultitoolLocation and row.MultitoolLocation:GetText())))
+            end)
+        end
+        showCopy(table.concat(lines, "\n"))
+    end
 end
 
 local loader = CreateFrame("Frame")

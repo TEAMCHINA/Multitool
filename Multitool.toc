@@ -6,8 +6,10 @@
 ## SavedVariables: MultitoolDB
 
 Core.lua
+Shared.lua
 Modules\Example.lua
 Modules\GroupFinder.lua
 Modules\Fishing.lua
+Modules\QuestZone.lua
 Modules\MacroIconData.lua
 Modules\MacroIcons.lua

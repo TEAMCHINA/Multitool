@@ -11,5 +11,6 @@ Modules\Example.lua
 Modules\GroupFinder.lua
 Modules\Fishing.lua
 Modules\QuestZone.lua
+Modules\LootReminder.lua
 Modules\MacroIconData.lua
 Modules\MacroIcons.lua

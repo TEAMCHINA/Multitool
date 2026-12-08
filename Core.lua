@@ -68,8 +68,15 @@ local function initModules()
             if st.settings[k] == nil then st.settings[k] = v end
         end
         mod.settings = st.settings
-        if mod.OnInit then mod:OnInit() end
-        if st.enabled and mod.OnEnable then mod:OnEnable() end
+        -- Each step is isolated: a module that fails must not stop the ones after it from loading.
+        if mod.OnInit then
+            local ok, err = pcall(mod.OnInit, mod)
+            if not ok then print_(("module %s failed in OnInit: %s"):format(name, tostring(err))) end
+        end
+        if st.enabled and mod.OnEnable then
+            local ok, err = pcall(mod.OnEnable, mod)
+            if not ok then print_(("module %s failed in OnEnable: %s"):format(name, tostring(err))) end
+        end
     end
 end
 

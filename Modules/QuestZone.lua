@@ -56,13 +56,11 @@ local function zoneQuests()
     return found
 end
 
-local origWatchID = C_QuestLog.GetQuestIDForQuestWatchIndex
-
 -- The watch list as the game keeps it.
 local function watchedInOrder()
     local list = {}
     for i = 1, C_QuestLog.GetNumQuestWatches() do
-        local id = origWatchID(i)
+        local id = C_QuestLog.GetQuestIDForQuestWatchIndex(i)
         if id then list[#list + 1] = id end
     end
     return list
@@ -222,18 +220,29 @@ local function installHooks()
     end
 end
 
--- The tracker draws quests in watch-list order, and the game keeps that order itself (re-adding a
--- watch doesn't move it). So the tracker is handed a reordered view: while this module is on,
--- asking for watch index i gives the i-th quest of "local quests first, then the rest".
-local function orderedWatchID(index)
-    if not (QuestZone.active and next(localQuests)) then return origWatchID(index) end
-    local first, rest = {}, {}
-    for _, id in ipairs(watchedInOrder()) do
-        local list = localQuests[id] and first or rest
-        list[#list + 1] = id
+-- The tracker draws quests in watch-list order. To get local quests first, the watch list itself is
+-- reordered: each non-local quest is un-watched and watched again, which puts it at the end, so the
+-- locals end up in front. (This used to replace C_QuestLog.GetQuestIDForQuestWatchIndex with a
+-- reordering function of ours; any Blizzard code calling it then ran tainted, and the tracker's
+-- scenario section failed reading auras. The game's own functions are never replaced now.)
+local function reorderWatches(here)
+    local list = watchedInOrder()
+    local seenOther, needed = false, false
+    for _, id in ipairs(list) do
+        if here[id] then
+            if seenOther then needed = true break end
+        else
+            seenOther = true
+        end
     end
-    if index <= #first then return first[index] end
-    return rest[index - #first]
+    if not needed then return end
+    for _, id in ipairs(list) do
+        if not here[id] then
+            local watchType = C_QuestLog.GetQuestWatchType(id)
+            C_QuestLog.RemoveQuestWatch(id)
+            C_QuestLog.AddQuestWatch(id, watchType)
+        end
+    end
 end
 
 local function refresh()
@@ -271,6 +280,8 @@ local function refresh()
         end
     end
 
+    if next(here) and not InCombatLockdown() then reorderWatches(here) end
+
     -- Local quests the watch list had no room for (the tracker's quest limit).
     for questID in pairs(here) do
         if not C_QuestLog.GetQuestWatchType(questID) then overflow = overflow + 1 end
@@ -293,7 +304,6 @@ frame:SetScript("OnEvent", schedule)
 
 function QuestZone:OnEnable()
     QuestZone.active = true
-    C_QuestLog.GetQuestIDForQuestWatchIndex = orderedWatchID
     frame:RegisterEvent("PLAYER_ENTERING_WORLD")
     frame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
     frame:RegisterEvent("QUEST_ACCEPTED")
@@ -325,7 +335,6 @@ SlashCmdList["MTQZ"] = function()
         end
         P(("AddBlock hook calls %d, nudged %d, last skip: %s, run: %s/%s"):format(stats.addBlock, stats.nudged,
             stats.skipped, tostring(run[MODULES[1]]), tostring(run[MODULES[2]])))
-        P("watch-index function wrapped: " .. tostring(C_QuestLog.GetQuestIDForQuestWatchIndex == orderedWatchID))
         P(("local quests %d, overflow %d, watches %d/%s, hooked: %s"):format(n, overflow,
             C_QuestLog.GetNumQuestWatches(), tostring(Constants and Constants.QuestWatchConsts and Constants.QuestWatchConsts.MAX_QUEST_WATCHES),
             tostring(next(hooked) ~= nil)))

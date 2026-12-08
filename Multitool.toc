@@ -4,6 +4,7 @@
 ## Author: Cliff
 ## Version: 0.1.0
 ## SavedVariables: MultitoolDB
+## OptionalDeps: ForeverDungeonJournal
 
 Core.lua
 Shared.lua
@@ -11,6 +12,19 @@ Modules\Example.lua
 Modules\GroupFinder.lua
 Modules\Fishing.lua
 Modules\QuestZone.lua
+Modules\QuestItemCleanup.lua
 Modules\LootReminder.lua
+Modules\PickLock.lua
+Modules\BulkBuy.lua
+Modules\AppearanceTip.lua
+Modules\RecipeValue.lua
+Modules\AutoTurnIn.lua
+Modules\AutoFlight.lua
+Modules\SaltShaker.lua
+Modules\GoldTracker.lua
+Modules\RestIndicator.lua
+Modules\MobScanner.lua
+Modules\AHWatcher.lua
+Modules\DungeonJournalExtras.lua
 Modules\MacroIconData.lua
 Modules\MacroIcons.lua

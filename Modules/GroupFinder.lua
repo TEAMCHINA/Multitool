@@ -249,6 +249,13 @@ local function leaderClass(id)
     return type(p) == "table" and p.classFilename or nil
 end
 
+-- A listing is a group when it has several members. (The open-slot counts can't tell them apart:
+-- individuals report open tank/healer/damage slots too.)
+local function isGroupResult(id, info)
+    info = info or C_LFGList.GetSearchResultInfo(id)
+    return info and (info.numMembers or 1) > 1 or false
+end
+
 local function refreshList()
     local f = _G.LFGBrowseFrame
     if f and f.UpdateResultList then f:UpdateResultList() end
@@ -289,11 +296,11 @@ local function applyFilterAndSort()
         for _, id in ipairs(base) do
             local set, any = rolesOf(id)
             local info = C_LFGList.GetSearchResultInfo(id)
-            local isGroup = info and (info.numMembers or 1) > 1
+            local isGroup = isGroupResult(id, info)
             -- Groups are hidden only by the Groups toggle; the role buttons filter individuals.
             local pass = isGroup or not any
-            if isGroup and s.showGroups == false then pass = false end
-            if not pass then
+            if isGroup then pass = s.showGroups ~= false end
+            if not pass and not isGroup then
                 for role in pairs(set) do
                     if s.roles[role] then pass = true break end
                 end
@@ -675,7 +682,7 @@ local function updateRow(row)
     if active and GroupFinder.settings.showLocation and row.resultID and row.ClassIcon then
         local info = C_LFGList.GetSearchResultInfo(row.resultID)
         -- No info yet: fall back on which kind of data display Blizzard gave the row.
-        local solo = info and (info.numMembers or 1) <= 1
+        local solo = info and not isGroupResult(row.resultID, info)
         if not info then
             local d = row.DataDisplay
             solo = d and d.Solo and d.Solo:IsShown() or false

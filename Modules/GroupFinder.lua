@@ -11,7 +11,9 @@ local GroupFinder = Multitool:RegisterModule("GroupFinder", {
         roles = { TANK = true, HEALER = true, DAMAGER = true },
         sortBy = "role",
         showLocation = true,
+        showGroups = true,
         minLevel = 0,  -- 0 = no minimum
+        descFilter = "",  -- only show entries whose description contains this
         classes = {},  -- CLASSFILE = false for hidden classes; missing = shown
     },
 })
@@ -136,53 +138,12 @@ local function probeMembers()
     end
 end
 
--- /mtgf rows: layout of the visible list rows (to place a location label)
-local function describeFrame(fr, indent, depth)
-    local pad = string.rep("  ", indent)
-    local name = fr.GetName and fr:GetName() or "<anon>"
-    out(("%s[%s] %s  size=%dx%d"):format(pad, fr:GetObjectType(), tostring(name), fr:GetWidth() or 0, fr:GetHeight() or 0))
-    for k, v in pairs(fr) do
-        if type(k) == "string" and type(v) ~= "function" then
-            local extra = ""
-            if type(v) == "table" and v.GetObjectType then extra = " <" .. v:GetObjectType() .. ">" end
-            if type(v) ~= "table" or extra ~= "" then
-                out(("%s  .%s = %s%s"):format(pad, k, type(v) == "table" and "(widget)" or tostring(v), extra))
-            end
-        end
-    end
-    for _, r in ipairs({ fr:GetRegions() }) do
-        local t = r:GetObjectType()
-        local txt = t == "FontString" and (" text=" .. tostring(r:GetText())) or ""
-        local tex = t == "Texture" and (" tex=" .. tostring(r:GetTexture() or r:GetAtlas())) or ""
-        local p, rel, rp, x, y = r:GetPoint(1)
-        out(("%s  region %s %s%s%s  point=%s/%s/%s,%s"):format(pad, t, tostring(r:GetName() or r:GetParentKey()), txt, tex,
-            tostring(p), tostring(rp), tostring(x), tostring(y)))
-    end
-    if depth > 0 then
-        for _, c in ipairs({ fr:GetChildren() }) do describeFrame(c, indent + 1, depth - 1) end
-    end
-end
-
-local function probeRows()
-    local f = _G.LFGBrowseFrame
-    if not (f and f.ScrollBox and f.ScrollBox.ForEachFrame) then out("no ScrollBox:ForEachFrame") return end
-    local n = 0
-    f.ScrollBox:ForEachFrame(function(row)
-        n = n + 1
-        if n <= 4 then
-            out("=== visible row " .. n .. " ===")
-            describeFrame(row, 0, 2)
-        end
-    end)
-    out("visible rows: " .. n)
-end
-
 SLASH_MTGF1 = "/mtgf"
 SlashCmdList["MTGF"] = function(input)
     wipe(lines)
     local arg = (input or ""):lower()
-    if arg == "members" or arg == "rows" then
-        local ok, err = pcall(arg == "rows" and probeRows or probeMembers)
+    if arg == "members" then
+        local ok, err = pcall(probeMembers)
         if not ok then out("error: " .. tostring(err)) end
     else
         probe(input)
@@ -239,8 +200,10 @@ local hooked = false     -- UpdateResultList hook installed
 local busy = false       -- re-entrancy guard
 local buttons = {}
 local sortButton
-local minTab, minBox, minBorder, minLabel   -- minimum-level tab, input, inset border, caption
+local descTab, descBox, descBorder, descLabel, descClear  -- description-filter tab under the window
+local minTab, minBox, minBorder, minLabel  -- minimum-level tab, input, inset border, caption
 local classButton, classWindow   -- class filter button and its checkbox popup
+local groupButton                -- shows/hides group listings
 local updateClassUI              -- defined in createUI; syncs checkboxes and button
 local updateAllRows  -- defined below; refreshes the location labels on visible rows
 local installLocationUpdater  -- defined below; starts the periodic label refresh
@@ -297,10 +260,12 @@ local function updateButtons()
         local on = s.roles[role]
         b:SetAlpha(on and 1 or 0.4)
     end
+    if groupButton then groupButton:SetAlpha(s.showGroups ~= false and 1 or 0.4) end
     if sortButton then sortButton:SetText("Sort: " .. s.sortBy) end
     if minBox and not minBox:HasFocus() then
         minBox:SetText((s.minLevel or 0) > 0 and tostring(s.minLevel) or "")
     end
+    if descBox and not descBox:HasFocus() then descBox:SetText(s.descFilter or "") end
     if updateClassUI then updateClassUI() end
 end
 
@@ -325,8 +290,9 @@ local function applyFilterAndSort()
             local set, any = rolesOf(id)
             local info = C_LFGList.GetSearchResultInfo(id)
             local isGroup = info and (info.numMembers or 1) > 1
-            -- Groups are never filtered out; only individuals are filtered by role.
+            -- Groups are hidden only by the Groups toggle; the role buttons filter individuals.
             local pass = isGroup or not any
+            if isGroup and s.showGroups == false then pass = false end
             if not pass then
                 for role in pairs(set) do
                     if s.roles[role] then pass = true break end
@@ -336,6 +302,12 @@ local function applyFilterAndSort()
             if pass and not isGroup then
                 local class = leaderClass(id)
                 if class and s.classes and s.classes[class] == false then pass = false end
+            end
+            -- Description filter: case-insensitive substring of the entry's description.
+            local want = (s.descFilter or ""):lower()
+            if pass and want ~= "" then
+                local comment = info and info.comment or ""
+                if not comment:lower():find(want, 1, true) then pass = false end
             end
             -- Minimum level applies to individuals only; an unknown level (0) is let through.
             local minLevel = s.minLevel or 0
@@ -389,7 +361,28 @@ local function createUI(f)
     classButton:SetText("Classes")
     classButton:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", -4, 2)
 
-    local prev = classButton
+    -- Groups toggle: between the class button and the role buttons. The word is used rather than
+    -- an icon, since there's no stock "three people" texture to rely on.
+    groupButton = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    groupButton:SetSize(56, 22)
+    groupButton:SetText("Groups")
+    groupButton:SetPoint("RIGHT", classButton, "LEFT", -2, 0)
+    local function showGroupTip(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText((GroupFinder.settings.showGroups ~= false and "Showing" or "Hiding") .. " groups")
+        GameTooltip:Show()
+    end
+    groupButton:SetScript("OnClick", function(self)
+        local s = GroupFinder.settings
+        s.showGroups = (s.showGroups == false)   -- toggle; a missing value counts as shown
+        updateButtons()
+        refreshList()
+        showGroupTip(self)
+    end)
+    groupButton:SetScript("OnEnter", showGroupTip)
+    groupButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    local prev = groupButton
     for _, role in ipairs(ROLES) do
         local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
         b:SetSize(24, 22)
@@ -397,7 +390,7 @@ local function createUI(f)
         icon:SetSize(16, 16)
         icon:SetPoint("CENTER", b, "CENTER", 0, 0)
         setRoleIcon(icon, role)
-        b:SetPoint("RIGHT", prev, "LEFT", -(prev == classButton and 6 or 2), 0)
+        b:SetPoint("RIGHT", prev, "LEFT", -(prev == groupButton and 6 or 2), 0)
         -- Tooltip says what the button is doing right now: "Showing tanks" / "Hiding tanks".
         local function showTip(self)
             GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
@@ -476,6 +469,77 @@ local function createUI(f)
     end)
     minBox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
     minBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+
+    -- Description filter: a red tab under the window, ~90% of its width.
+    descTab = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    -- Rounded border; the tab tucks 6px behind the window so only its bottom corners show.
+    descTab:SetHeight(33)
+    descTab:SetPoint("TOP", f, "BOTTOM", 0, 6)
+    descTab:SetFrameLevel(math.max(0, f:GetFrameLevel() - 1))
+    descTab:SetBackdrop({
+        bgFile = "Interface/Buttons/WHITE8x8",
+        edgeFile = "Interface/Tooltips/UI-Tooltip-Border",
+        edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    descTab:SetBackdropColor(0.15, 0.15, 0.15, 0.95)
+    descTab:SetBackdropBorderColor(0.45, 0.45, 0.45)
+    local function sizeDescTab() descTab:SetWidth(math.max(100, f:GetWidth() * 0.9)) end
+    sizeDescTab()
+    f:HookScript("OnSizeChanged", sizeDescTab)
+    local descLevel = descTab:GetFrameLevel()
+
+    descLabel = descTab:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    descLabel:SetPoint("LEFT", descTab, "LEFT", 14, -2)
+    descLabel:SetText("Description")
+
+    -- Red X on the right end: clears the filter.
+    descClear = CreateFrame("Button", nil, f)
+    descClear:SetSize(20, 20)
+    descClear:SetPoint("RIGHT", descTab, "RIGHT", -12, -2)
+    descClear:SetFrameLevel(descLevel + 2)
+    local xText = descClear:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    xText:SetPoint("CENTER", 0, 1)
+    xText:SetText("X")
+    xText:SetTextColor(0.9, 0.1, 0.1)
+    descClear:SetScript("OnEnter", function() xText:SetTextColor(1, 0.4, 0.4) end)
+    descClear:SetScript("OnLeave", function() xText:SetTextColor(0.9, 0.1, 0.1) end)
+    descClear:SetScript("OnClick", function()
+        GroupFinder.settings.descFilter = ""
+        descBox:SetText("")
+        descBox:ClearFocus()
+        refreshList()
+    end)
+
+    descBorder = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    descBorder:SetHeight(20)
+    descBorder:SetPoint("LEFT", descLabel, "RIGHT", 10, 0)
+    descBorder:SetPoint("RIGHT", descClear, "LEFT", -6, 0)
+    descBorder:SetFrameLevel(descLevel + 1)
+    descBorder:SetBackdrop({
+        bgFile = "Interface/Buttons/WHITE8x8",
+        edgeFile = "Interface/Buttons/WHITE8x8",
+        edgeSize = 1,
+    })
+    descBorder:SetBackdropColor(0, 0, 0, 0.6)
+    descBorder:SetBackdropBorderColor(0.4, 0.4, 0.4)
+
+    descBox = CreateFrame("EditBox", nil, f)
+    descBox:SetPoint("TOPLEFT", descBorder, "TOPLEFT", 4, -1)
+    descBox:SetPoint("BOTTOMRIGHT", descBorder, "BOTTOMRIGHT", -4, 1)
+    descBox:SetFrameLevel(descLevel + 2)
+    descBox:SetAutoFocus(false)
+    descBox:SetMaxLetters(60)
+    descBox:SetFontObject(GameFontHighlight)
+    descBox:SetScript("OnEditFocusGained", function() descBorder:SetBackdropBorderColor(1, 0.82, 0) end)
+    descBox:SetScript("OnEditFocusLost", function() descBorder:SetBackdropBorderColor(0.4, 0.4, 0.4) end)
+    descBox:SetScript("OnTextChanged", function(self, userInput)
+        if not userInput then return end
+        GroupFinder.settings.descFilter = self:GetText()
+        refreshList()
+    end)
+    descBox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    descBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 
     -- Class filter popup: a "Select all" row, then one class-colored checkbox per class.
     local classes = {}
@@ -586,8 +650,13 @@ local function setVisible(show)
     if minBox then minBox:SetShown(show) end
     if minBorder then minBorder:SetShown(show) end
     if classButton then classButton:SetShown(show) end
+    if groupButton then groupButton:SetShown(show) end
     if classWindow and not show then classWindow:Hide() end
     if minTab then minTab:SetShown(show) end  -- its caption is a region of the tab
+    if descTab then descTab:SetShown(show) end
+    if descBox then descBox:SetShown(show) end
+    if descClear then descClear:SetShown(show) end
+    if descBorder then descBorder:SetShown(show) end
 end
 
 local function trySetup()
@@ -639,8 +708,95 @@ local function updateRow(row)
     end
 end
 
+-- Description line: "<Playstyle> - <description>" on the last line of group entries.
+local function playstyleName(info)
+    local ps = info and info.playstyle
+    if not ps or ps == 0 then return nil end
+    if C_LFGList.GetPlaystyleString then
+        local ok, s = pcall(C_LFGList.GetPlaystyleString, ps, info.activityID and C_LFGList.GetActivityInfoTable
+            and C_LFGList.GetActivityInfoTable(info.activityID) or nil)
+        if ok and type(s) == "string" and s ~= "" then return s end
+    end
+    return ({ "Standard", "Relaxed", "Competitive" })[ps]
+end
+
+-- Look at the row's visible text on its left side (the right side holds role icons/counts).
+-- Returns: the FontString holding the playstyle (matched by name, else the lowest left-side
+-- text when the listing has a playstyle), and the left offset of the row's text column.
+local function findPlaystyleText(row, name, hasPlaystyle, mine)
+    local rowLeft, rowWidth = row:GetLeft(), row:GetWidth()
+    if not rowLeft or not rowWidth or rowWidth <= 0 then return nil, 8 end
+    local exact, lowest, lowestBottom, minLeft
+    local function scan(frame, depth)
+        for _, r in ipairs({ frame:GetRegions() }) do
+            if r ~= mine and r.GetObjectType and r:GetObjectType() == "FontString" and r:IsShown() then
+                local t, l, b = r:GetText(), r:GetLeft(), r:GetBottom()
+                -- Empty text counts too: Blizzard keeps an (empty) playstyle line on every row.
+                if l and b and (l - rowLeft) < rowWidth * 0.6 then
+                    if name and not exact and t and t ~= "" and t:find(name, 1, true) then exact = r end
+                    if not lowestBottom or b < lowestBottom then lowest, lowestBottom = r, b end
+                    if not minLeft or l < minLeft then minLeft = l end
+                end
+            end
+        end
+        if depth < 2 then
+            for _, c in ipairs({ frame:GetChildren() }) do
+                if c:IsShown() then scan(c, depth + 1) end
+            end
+        end
+    end
+    scan(row, 0)
+    local x = minLeft and math.max(0, minLeft - rowLeft) or 8
+    if exact then return exact, x end
+    return lowest, x   -- the row's last line, whatever it is
+end
+
+local function updateDescription(row)
+    local comment, info
+    if active and row.resultID then
+        info = C_LFGList.GetSearchResultInfo(row.resultID)
+        comment = info and info.comment
+        if comment == "" then comment = nil end
+    end
+    local label = row.MultitoolDescription
+    if comment then
+        if not label then
+            label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            label:SetJustifyH("LEFT")
+            label:SetWordWrap(false)
+            row.MultitoolDescription = label
+        end
+        local hasPlaystyle = info and info.playstyle and info.playstyle ~= 0
+        local anchor, x = findPlaystyleText(row, playstyleName(info), hasPlaystyle, label)
+        label:ClearAllPoints()
+        local prefix = ""
+        if anchor then
+            -- Same baseline as the last line, starting just after its rendered text
+            -- (the FontString itself may be wider than its text).
+            local w = anchor:GetStringWidth() or 0
+            if w >= 1 then prefix = "- " end   -- only a dash after a playstyle
+            -- Same font as that line, and centered on it, so size and height match.
+            local font, size, flags = anchor:GetFont()
+            if font then label:SetFont(font, size, flags) end
+            label:SetPoint("LEFT", anchor, "LEFT", w >= 1 and (w + 4) or 0, 0)
+        else
+            label:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", x, 4)
+        end
+        -- Stop well short of the role icons on the right.
+        label:SetPoint("RIGHT", row, "RIGHT", -90, 0)
+        label:SetText(prefix .. comment)
+        label:Show()
+    elseif label then
+        label:Hide()
+    end
+end
+
 function updateAllRows()
     local f = _G.LFGBrowseFrame
+    if f and f.ScrollBox and f.ScrollBox.ForEachFrame then
+        f.ScrollBox:ForEachFrame(updateDescription)
+    end
+    f = _G.LFGBrowseFrame
     if f and f.ScrollBox and f.ScrollBox.ForEachFrame then
         f.ScrollBox:ForEachFrame(updateRow)
     end

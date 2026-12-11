@@ -26,6 +26,20 @@ local function ahPrice(itemID)
     return ok and p or nil
 end
 
+-- How many of an item were listed at the last scan that saw it. Not in Auctionator's public API:
+-- its database keeps, per day, the highest total quantity seen (history is newest day first).
+-- Internal, so guarded; nil when Auctionator has no quantity for the item.
+local function ahListed(itemID)
+    local db = Auctionator and Auctionator.Database
+    if not (db and db.GetPriceHistory and itemID) then return nil end
+    local ok, history = pcall(db.GetPriceHistory, db, tostring(itemID))
+    if not ok or type(history) ~= "table" then return nil end
+    for _, day in ipairs(history) do
+        if type(day.available) == "number" then return day.available end
+    end
+    return nil
+end
+
 local function coins(c)
     if GetCoinTextureString then return GetCoinTextureString(math.floor(c + 0.5)) end
     return ("%dg %ds %dc"):format(c / 10000, (c / 100) % 100, c % 100)
@@ -119,8 +133,16 @@ local function onItemTooltip(tooltip, data)
     if not ok or not r then return end
     tooltip:AddLine(" ")
     tooltip:AddDoubleLine("Craft cost", coins(r.cost) .. (r.complete and "" or " +?"), 1, 0.82, 0, 1, 1, 1)
+    -- What a vendor pays for the crafted item (the pattern's own price is already in the tooltip).
+    local vendor = r.resultID and select(11, C_Item.GetItemInfo(r.resultID))
+    if plain(vendor) then
+        tooltip:AddDoubleLine("Vendor sale", vendor > 0 and coins(vendor) or "none", 1, 0.82, 0,
+            vendor > 0 and 1 or 0.7, vendor > 0 and 1 or 0.7, vendor > 0 and 1 or 0.7)
+    end
     if r.sell then
-        tooltip:AddDoubleLine("Sells for (AH)", coins(r.sell), 1, 0.82, 0, 1, 1, 1)
+        local listed = ahListed(r.resultID)
+        tooltip:AddDoubleLine(listed and ("Sells for (AH) (%d currently listed)"):format(listed) or "Sells for (AH)",
+            coins(r.sell), 1, 0.82, 0, 1, 1, 1)
         -- The cut is shown on its own line; neither it nor the profit below counts it in.
         tooltip:AddDoubleLine("AH cut (5%)", coins(r.sell * 0.05), 1, 0.82, 0, 0.7, 0.7, 0.7)
         local profit = r.sell - r.cost

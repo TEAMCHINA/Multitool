@@ -4,8 +4,9 @@
 --   * it starts a quest (the bag's "this begins a quest" flag) that you haven't done yet.
 -- Everything else is listed as "unused". That is a strong hint, not proof: an item can belong to a
 -- quest you haven't picked up yet, or be a key you reuse, so nothing is deleted without a prompt.
--- /mtqi opens the list. Each row has [ignore] (hide that item for good; /mtqi reset brings them
--- back) and [delete] (picks the item up and asks before deleting it).
+-- /mtqi opens the list. Each row has [ignore] (moves that item to the grey section at the bottom)
+-- and [delete] (picks the item up and asks before deleting it). Ignored rows have a single
+-- [restore] button; /mtqi reset restores them all.
 local _, ns = ...
 local Multitool = ns.Multitool
 
@@ -44,7 +45,7 @@ function QI:Scan()
     for bag = 0, MAX_BAG do
         for slot = 1, numSlots(bag) do
             local info = slotInfo(bag, slot)
-            if info and info.itemID and not QI.settings.ignored[info.itemID] then
+            if info and info.itemID then
                 local classID = select(6, C_Item.GetItemInfoInstant(info.itemID))
                 local isQuest, startsID, startsActive
                 if C_Container.GetContainerItemQuestInfo then
@@ -74,7 +75,8 @@ function QI:Scan()
                         end
                     end
                     out[#out + 1] = { itemID = info.itemID, bag = bag, slot = slot, link = info.hyperlink, count = info.stackCount or 1,
-                                      status = status, why = why }
+                                      status = status, why = why,
+                                      ignored = QI.settings.ignored[info.itemID] and true or false }
                 end
             end
         end
@@ -112,7 +114,7 @@ local function build()
         local r = CreateFrame("Button", nil, f)
         r:SetSize(430, ROW_H)
         r:SetPoint("TOPLEFT", 14, -30 - (i - 1) * ROW_H)
-        r:SetHighlightTexture("Interface\QuestFrame\UI-QuestTitleHighlight")
+        r:SetHighlightTexture("Interface/QuestFrame/UI-QuestTitleHighlight")
 
         local function textButton(label, anchorTo, onClick)
             local b = CreateFrame("Button", nil, r)
@@ -132,8 +134,9 @@ local function build()
             C_Container.PickupContainerItem(e.bag, e.slot)
             if CursorHasItem() then StaticPopup_Show("MULTITOOL_QI_DELETE", e.link) end
         end)
+        -- On normal rows this ignores the item; on greyed-out ignored rows it restores it.
         r.ignore = textButton("ignore", r.delete, function(e)
-            QI.settings.ignored[e.itemID] = true
+            QI.settings.ignored[e.itemID] = (not e.ignored) or nil
             refresh()
         end)
 
@@ -153,7 +156,7 @@ local function build()
     end
     f.foot = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     f.foot:SetPoint("BOTTOMLEFT", 16, 10)
-    f.foot:SetText("|cff33ff33needed|r in a quest   |cffffd100starter|r begins a quest   |cffff5555unused|r nothing wants it")
+    f.foot:SetText("|cff33ff33needed|r in a quest   |cffffd100starter|r begins a quest   |cffff5555unused|r nothing wants it   |cff808080ignored|r")
     return f
 end
 
@@ -161,17 +164,34 @@ function refresh()
     if not frame or not frame:IsShown() then return end
     local list = QI:Scan()
     local rank = { unused = 1, starter = 2, needed = 3 }
+    local active = 0
+    for _, e in ipairs(list) do if not e.ignored then active = active + 1 end end
+    -- Ignored items go last, after everything still active.
     table.sort(list, function(a, b)
+        if a.ignored ~= b.ignored then return not a.ignored end
         if a.status ~= b.status then return rank[a.status] < rank[b.status] end
         return (a.link or "") < (b.link or "")
     end)
-    frame.TitleText:SetText(("Quest items (%d)"):format(#list))
+    frame.TitleText:SetText(("Quest items (%d)"):format(active))
     for i, r in ipairs(frame.rows) do
         local e = list[i]
         r.entry = e
         if e then
-            r.text:SetText(("%s%-7s|r %s%s"):format(COLORS[e.status], LABEL[e.status], e.link or "?",
-                e.count > 1 and (" x" .. e.count) or ""))
+            local stack = e.count > 1 and (" x" .. e.count) or ""
+            r.ignore:ClearAllPoints()
+            if e.ignored then
+                -- Grey row with a single [restore] button.
+                r.text:SetText(("|cff808080%-7s %s%s|r"):format("ignored",
+                    (e.link or "?"):gsub("|c%x%x%x%x%x%x%x%x", "|cff808080"), stack))
+                r.ignore.text:SetText("[restore]")
+                r.delete:Hide()
+                r.ignore:SetPoint("RIGHT", r, "RIGHT", 0, 0)
+            else
+                r.text:SetText(("%s%-7s|r %s%s"):format(COLORS[e.status], LABEL[e.status], e.link or "?", stack))
+                r.ignore.text:SetText("[ignore]")
+                r.delete:Show()
+                r.ignore:SetPoint("RIGHT", r.delete, "LEFT", 0, 0)
+            end
             r:Show()
         else
             r:Hide()

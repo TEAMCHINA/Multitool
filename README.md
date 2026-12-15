@@ -56,10 +56,10 @@ Key binding: **Key Bindings → AddOns → Multitool → Toggle auction search**
 
 | Module | What it does |
 | --- | --- |
-| **BulkBuy** | Shift-click a vendor item to buy any quantity, across multiple stacks. |
+| **BulkBuy** | Shift-click a vendor item to buy any quantity, across multiple stacks. Items sold in bundles are bought in whole bundles; items costing currency or other items work too. |
 | **QuestItemCleanup** | `/mtqi` lists quest items in your bags that no quest in your log needs. **[ignore]** moves an item to a grey section at the bottom; **[restore]** brings it back; **[delete]** asks before deleting. |
 | **AppearanceTip** | Item tooltips say whether you have collected the item's appearance. |
-| **PickLock** | Rogue: a Pick Lock button for lockboxes sitting in the trade window's no-trade slot. |
+| **PickLock** | Rogue: a Pick Lock button under the trade window for a lockbox in the no-trade slot. The Interact key does the same: the first press casts Pick Lock, the next accepts the trade. |
 
 ### Questing and travel
 
@@ -78,7 +78,7 @@ Key binding: **Key Bindings → AddOns → Multitool → Toggle auction search**
 | **SaltShaker** | Warns when the Salt Shaker is off cooldown and you are in a rest area. `/mtss` tests the warning. |
 | **RestIndicator** | Shows "Resting..." at the top of the screen in a rest area. |
 | **GoldTracker** | Gold gained, time and gold per hour since login. `/mtgt [show\|hide\|reset]`; with no argument it toggles the window. |
-| **MobScanner** | Type a creature name into the strip under the world map and press Scan; you get an alert when a living one is in view. |
+| **MobScanner** | Type a creature name into the strip under the world map (M) and press Scan. As you move, the units the game shows you are checked against it, and when a living one turns up you get the klaxon and a line at the top of the screen. A minimap button shows scanning (click to stop). |
 
 ### Interface helpers
 
@@ -87,6 +87,38 @@ Key binding: **Key Bindings → AddOns → Multitool → Toggle auction search**
 | **MacroIcons** | Search box and hover tooltips for the macro icon picker. `/mticons dump` is a developer command. |
 | **DungeonJournalExtras** | Ctrl-click boss loot in ForeverDungeonJournal's tracker to preview it. |
 | **Example** | Template module for writing new ones. Safe to delete. |
+
+## Slash command reference
+
+Diagnostic commands open Multitool's copy window (select all, copy, paste) instead of printing to chat.
+
+| Command | Module | What it does |
+| --- | --- | --- |
+| `/mtool list` | core | Lists modules and their on/off state (`/multitool` is the same) |
+| `/mtool on\|off\|toggle <module>` | core | Turns a module on or off |
+| `/mtah [text]` | AuctionSearch | Toggles the auction search window; with text, opens it already searching for that |
+| `/mtah debug` | AuctionSearch | Shows whether Auctionator's data is available and how far the index has got |
+| `/mtbb` | BulkBuy | Toggles a chat trace of what happens on a shift-click at a vendor (for debugging) |
+| `/mtcrate [item]` | WaylaidCrates | Debug: for a crate (default item 248713), shows each fill's item ID, name and Auctionator price |
+| `/mtgf` | GroupFinder | Debug probe: lists the group finder API (`/mtgf api`) and what the game reports for listings |
+| `/mtgf members` | GroupFinder | Debug: dumps each result's role summary and member data |
+| `/mtgt [show\|hide\|reset]` | GoldTracker | Shows, hides or resets the gold tracker; with no argument toggles the window |
+| `/mticons dump` | MacroIcons | Developer: saves the client's icon lists for `tools/gen-macro-icons.js` (then `/reload`) |
+| `/mtlr` | LootReminder | Plays the loot reminder as a test ("Test Boss") |
+| `/mtmail` | MailDigest | Opens the mail digest window |
+| `/mtmail clear` | MailDigest | Deletes all saved digests |
+| `/mtpl` | PickLock | Toggles a trace of the trade and Pick Lock steps; the log opens afterwards |
+| `/mtqi` | QuestItemCleanup | Opens the list of unused quest items |
+| `/mtqi reset` | QuestItemCleanup | Clears the ignore list |
+| `/mtqz` | QuestZone | Debug: dumps the tracker, zone quests and watch list |
+| `/mtrecipe [item]` | RecipeValue | Debug: dumps what the game reports for the last pattern hovered (or the item ID or link given) |
+| `/mtscan` | MobScanner | Debug: reports the state of the scan strip and map button |
+| `/mtscan test` | MobScanner | Same, and forces the map button on (run it again to turn it off) |
+| `/mtss` | SaltShaker | Shows the "SALT SHAKER READY" warning as a test |
+
+Modules with no command: AHWatcher, AppearanceTip, AutoFlight, AutoTurnIn, DungeonJournalExtras,
+Example, Fishing, RestIndicator. Their only controls are the on-screen panels, key presses and
+on/off through `/mtool`.
 
 ## Adding a module
 

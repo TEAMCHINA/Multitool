@@ -15,6 +15,8 @@ local GroupFinder = Multitool:RegisterModule("GroupFinder", {
         minLevel = 0,  -- 0 = no minimum
         descFilter = "",  -- only show entries whose description contains this
         classes = {},  -- CLASSFILE = false for hidden classes; missing = shown
+        groupClasses = {},  -- same, for groups: hide a group that has any unchecked class in it
+        groupRoles = {},  -- ROLE = { min =, max = } member counts a group must have; nil = no limit
     },
 })
 
@@ -204,6 +206,7 @@ local descTab, descBox, descBorder, descLabel, descClear  -- description-filter 
 local minTab, minBox, minBorder, minLabel  -- minimum-level tab, input, inset border, caption
 local classButton, classWindow   -- class filter button and its checkbox popup
 local groupButton                -- shows/hides group listings
+local groupArrow, groupWindow    -- the arrow beside it and its class filter popup
 local updateClassUI              -- defined in createUI; syncs checkboxes and button
 local updateAllRows  -- defined below; refreshes the location labels on visible rows
 local installLocationUpdater  -- defined below; starts the periodic label refresh
@@ -256,6 +259,31 @@ local function isGroupResult(id, info)
     return info and (info.numMembers or 1) > 1 or false
 end
 
+-- True when any member of a group listing is a class unchecked in the group filters.
+local function hasHiddenClass(id, info)
+    local hidden = GroupFinder.settings.groupClasses
+    if not (hidden and next(hidden)) then return false end
+    for m = 1, (info and info.numMembers or 1) do
+        local p = C_LFGList.GetSearchResultPlayerInfo(id, m)
+        local class = type(p) == "table" and p.classFilename
+        if class and hidden[class] == false then return true end
+    end
+    return false
+end
+
+-- True when a group's count of some role falls outside the min/max set for it (inclusive).
+local function rolesOutOfRange(id)
+    local limits = GroupFinder.settings.groupRoles
+    if not (limits and next(limits)) then return false end
+    local counts = C_LFGList.GetSearchResultMemberCounts(id)
+    if type(counts) ~= "table" then return false end
+    for role, limit in pairs(limits) do
+        local n = counts[role] or 0
+        if (limit.min and n < limit.min) or (limit.max and n > limit.max) then return true end
+    end
+    return false
+end
+
 local function refreshList()
     local f = _G.LFGBrowseFrame
     if f and f.UpdateResultList then f:UpdateResultList() end
@@ -267,7 +295,9 @@ local function updateButtons()
         local on = s.roles[role]
         b:SetAlpha(on and 1 or 0.4)
     end
+    -- Both halves of the combo dim together.
     if groupButton then groupButton:SetAlpha(s.showGroups ~= false and 1 or 0.4) end
+    if groupArrow then groupArrow:SetAlpha(s.showGroups ~= false and 1 or 0.4) end
     if sortButton then sortButton:SetText("Sort: " .. s.sortBy) end
     if minBox and not minBox:HasFocus() then
         minBox:SetText((s.minLevel or 0) > 0 and tostring(s.minLevel) or "")
@@ -299,7 +329,7 @@ local function applyFilterAndSort()
             local isGroup = isGroupResult(id, info)
             -- Groups are hidden only by the Groups toggle; the role buttons filter individuals.
             local pass = isGroup or not any
-            if isGroup then pass = s.showGroups ~= false end
+            if isGroup then pass = s.showGroups ~= false and not hasHiddenClass(id, info) and not rolesOutOfRange(id) end
             if not pass and not isGroup then
                 for role in pairs(set) do
                     if s.roles[role] then pass = true break end
@@ -373,7 +403,27 @@ local function createUI(f)
     groupButton = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
     groupButton:SetSize(56, 22)
     groupButton:SetText("Groups")
-    groupButton:SetPoint("RIGHT", classButton, "LEFT", -2, 0)
+    -- Combo button: the word toggles groups, the arrow stuck to its right opens the group filters.
+    groupArrow = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    groupArrow:SetSize(20, 22)
+    groupArrow:SetPoint("RIGHT", classButton, "LEFT", -2, 0)
+    local arrow = groupArrow:CreateTexture(nil, "OVERLAY")
+    arrow:SetTexture("Interface/ChatFrame/ChatFrameExpandArrow")
+    arrow:SetSize(12, 12)
+    arrow:SetPoint("CENTER")
+    arrow:SetRotation(-math.pi / 2)   -- the texture points right; turn it to point down
+    groupButton:SetPoint("RIGHT", groupArrow, "LEFT", 0, 0)
+    -- Join the two into one [Groups|v]: collapse the rounded end caps where they meet (the middle
+    -- texture is anchored to the cap, so it then runs to the button's edge) and draw a divider.
+    for _, cap in ipairs({ groupButton.Right, groupArrow.Left }) do
+        cap:SetWidth(0.001)
+        cap:SetAlpha(0)
+    end
+    local divider = groupArrow:CreateTexture(nil, "OVERLAY")
+    divider:SetColorTexture(0, 0, 0, 0.7)
+    divider:SetWidth(1)
+    divider:SetPoint("TOPLEFT", 0, -3)
+    divider:SetPoint("BOTTOMLEFT", 0, 4)
     local function showGroupTip(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:SetText((GroupFinder.settings.showGroups ~= false and "Showing" or "Hiding") .. " groups")
@@ -562,77 +612,168 @@ local function createUI(f)
     end
 
     local ROW = 24
-    classWindow = CreateFrame("Frame", "MultitoolClassFilter", UIParent, "BackdropTemplate")
-    classWindow:SetSize(200, 44 + (#classes + 1) * ROW)
-    classWindow:SetPoint("TOPRIGHT", classButton, "BOTTOMRIGHT", 0, -4)
-    classWindow:SetFrameStrata("DIALOG")
-    classWindow:SetBackdrop({
-        bgFile = "Interface/DialogFrame/UI-DialogBox-Background",
-        edgeFile = "Interface/DialogFrame/UI-DialogBox-Border",
-        edgeSize = 16,
-        insets = { left = 4, right = 4, top = 4, bottom = 4 },
-    })
-    classWindow:EnableMouse(true)
-    classWindow:Hide()
-    tinsert(UISpecialFrames, "MultitoolClassFilter")  -- Esc closes it
+    -- A popup with a "Select all" row and one checkbox per class. `key` is the settings table it
+    -- edits (CLASSFILE = false when unchecked). Returns the window and a function that syncs the
+    -- checkboxes and answers how many classes are checked.
+    local function classPopup(frameName, heading, anchor, key)
+        local win = CreateFrame("Frame", frameName, UIParent, "BackdropTemplate")
+        win:SetSize(200, 44 + (#classes + 1) * ROW)
+        win:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -4)
+        win:SetFrameStrata("DIALOG")
+        win:SetBackdrop({
+            bgFile = "Interface/DialogFrame/UI-DialogBox-Background",
+            edgeFile = "Interface/DialogFrame/UI-DialogBox-Border",
+            edgeSize = 16,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        win:EnableMouse(true)
+        win:Hide()
+        tinsert(UISpecialFrames, frameName)  -- Esc closes it
 
-    local title = classWindow:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    title:SetPoint("TOP", 0, -12)
-    title:SetText("Show classes")
-    local close = CreateFrame("Button", nil, classWindow, "UIPanelCloseButton")
-    close:SetPoint("TOPRIGHT", 2, 2)
+        local title = win:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        title:SetPoint("TOP", 0, -12)
+        title:SetText(heading)
+        local close = CreateFrame("Button", nil, win, "UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT", 2, 2)
 
-    local checks = {}
-    local function addRow(index, label, r, g, b)
-        local cb = CreateFrame("CheckButton", nil, classWindow, "UICheckButtonTemplate")
-        cb:SetSize(24, 24)
-        cb:SetPoint("TOPLEFT", 14, -30 - (index - 1) * ROW)
-        cb:SetHitRectInsets(0, -140, 0, 0)  -- the label is clickable too
-        local text = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        text:SetPoint("LEFT", cb, "RIGHT", 2, 0)
-        text:SetText(label)
-        text:SetTextColor(r, g, b)
-        return cb
-    end
+        local function addRow(index, label, r, g, b)
+            local cb = CreateFrame("CheckButton", nil, win, "UICheckButtonTemplate")
+            cb:SetSize(24, 24)
+            cb:SetPoint("TOPLEFT", 14, -30 - (index - 1) * ROW)
+            cb:SetHitRectInsets(0, -140, 0, 0)  -- the label is clickable too
+            local text = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+            text:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+            text:SetText(label)
+            text:SetTextColor(r, g, b)
+            return cb
+        end
 
-    local selectAll = addRow(1, "Select all", 1, 0.82, 0)
-    for i, c in ipairs(classes) do
-        local cb = addRow(i + 1, c.name, classRGB(c.file))
-        cb:SetScript("OnClick", function(self)
-            GroupFinder.settings.classes[c.file] = self:GetChecked() and true or false
+        local checks = {}
+        local selectAll = addRow(1, "Select all", 1, 0.82, 0)
+        for i, c in ipairs(classes) do
+            local cb = addRow(i + 1, c.name, classRGB(c.file))
+            cb:SetScript("OnClick", function(self)
+                GroupFinder.settings[key][c.file] = self:GetChecked() and true or false
+                updateClassUI()
+                refreshList()
+            end)
+            checks[c.file] = cb
+        end
+        selectAll:SetScript("OnClick", function(self)
+            local on = self:GetChecked() and true or false
+            for _, c in ipairs(classes) do
+                GroupFinder.settings[key][c.file] = on
+            end
             updateClassUI()
             refreshList()
         end)
-        checks[c.file] = cb
-    end
-    selectAll:SetScript("OnClick", function(self)
-        local on = self:GetChecked() and true or false
-        for _, c in ipairs(classes) do
-            GroupFinder.settings.classes[c.file] = on
+
+        local function sync()
+            local set, count = GroupFinder.settings[key], 0
+            for _, c in ipairs(classes) do
+                local shown = set[c.file] ~= false
+                checks[c.file]:SetChecked(shown)
+                if shown then count = count + 1 end
+            end
+            selectAll:SetChecked(count == #classes)
+            return count
         end
-        updateClassUI()
-        refreshList()
-    end)
+        return win, sync
+    end
+
+    local syncClasses, syncGroupClasses
+    classWindow, syncClasses = classPopup("MultitoolClassFilter", "Show classes", classButton, "classes")
+    groupWindow, syncGroupClasses = classPopup("MultitoolGroupFilter", "Group filters", groupArrow, "groupClasses")
+
+    -- Under the classes in the group popup: how many of each role a group must have.
+    local ROLE_LABEL = { TANK = "Tanks", HEALER = "Healers", DAMAGER = "DPS" }
+    local top = -30 - (#classes + 1) * ROW - 8
+    groupWindow:SetHeight(groupWindow:GetHeight() + 24 + #ROLES * ROW)
+    local function caption(text, x, y)
+        local fs = groupWindow:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        fs:SetPoint("TOPLEFT", x, y)
+        fs:SetText(text)
+    end
+    caption("Roles", 18, top)
+    caption("Min", 100, top)
+    caption("Max", 144, top)
+    local roleBoxes = {}
+    for i, role in ipairs(ROLES) do
+        local y = top - 18 - (i - 1) * ROW
+        local label = groupWindow:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        label:SetPoint("TOPLEFT", 18, y - 4)
+        label:SetText(ROLE_LABEL[role])
+        for bound, x in pairs({ min = 104, max = 148 }) do
+            local box = CreateFrame("EditBox", nil, groupWindow, "InputBoxTemplate")
+            box:SetSize(28, 20)
+            box:SetPoint("TOPLEFT", x, y)
+            box:SetAutoFocus(false)
+            box:SetNumeric(true)
+            box:SetMaxLetters(2)
+            box:SetJustifyH("CENTER")
+            box:SetScript("OnTextChanged", function(self, userInput)
+                if not userInput then return end
+                local limits = GroupFinder.settings.groupRoles
+                local limit = limits[role] or {}
+                limit[bound] = tonumber(self:GetText())   -- empty = no limit
+                limits[role] = (limit.min or limit.max) and limit or nil
+                updateClassUI()
+                refreshList()
+            end)
+            box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+            box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+            roleBoxes[#roleBoxes + 1] = { box = box, role = role, bound = bound }
+        end
+    end
 
     function updateClassUI()
-        local s = GroupFinder.settings
-        local count = 0
-        for _, c in ipairs(classes) do
-            local shown = s.classes[c.file] ~= false
-            checks[c.file]:SetChecked(shown)
-            if shown then count = count + 1 end
-        end
-        selectAll:SetChecked(count == #classes)
+        local count = syncClasses()
         if count == #classes then
             classButton:SetText("Classes")   -- no filter active
         else
             classButton:SetText(count .. (count == 1 and " Class" or " Classes"))
         end
+        -- A star on the Groups button says its class filter is hiding some groups.
+        local limits = GroupFinder.settings.groupRoles
+        for _, r in ipairs(roleBoxes) do
+            if not r.box:HasFocus() then
+                local v = limits[r.role] and limits[r.role][r.bound]
+                r.box:SetText(v and tostring(v) or "")
+            end
+        end
+        local filtered = syncGroupClasses() < #classes or next(limits) ~= nil
+        groupButton:SetText(filtered and "Groups*" or "Groups")
     end
 
+    -- Only one of the two popups at a time: they overlap.
     classButton:SetScript("OnClick", function()
+        groupWindow:Hide()
         classWindow:SetShown(not classWindow:IsShown())
     end)
+    groupArrow:SetScript("OnClick", function()
+        classWindow:Hide()
+        groupWindow:SetShown(not groupWindow:IsShown())
+    end)
+    groupArrow:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText("Group filters")
+        local any = false
+        for _, c in ipairs(classes) do
+            if GroupFinder.settings.groupClasses[c.file] == false then
+                if not any then GameTooltip:AddLine("Hiding groups with:", 1, 1, 1) end
+                any = true
+                GameTooltip:AddLine(c.name, classRGB(c.file))
+            end
+        end
+        for _, role in ipairs(ROLES) do
+            local limit = GroupFinder.settings.groupRoles[role]
+            if limit then
+                GameTooltip:AddLine(("%s: %s to %s"):format(ROLE_LABEL[role], limit.min or "any", limit.max or "any"), 1, 1, 1)
+            end
+        end
+        GameTooltip:Show()
+    end)
+    groupArrow:SetScript("OnLeave", function() GameTooltip:Hide() end)
     classButton:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:SetText("Showing:")
@@ -658,7 +799,9 @@ local function setVisible(show)
     if minBorder then minBorder:SetShown(show) end
     if classButton then classButton:SetShown(show) end
     if groupButton then groupButton:SetShown(show) end
+    if groupArrow then groupArrow:SetShown(show) end
     if classWindow and not show then classWindow:Hide() end
+    if groupWindow and not show then groupWindow:Hide() end
     if minTab then minTab:SetShown(show) end  -- its caption is a region of the tab
     if descTab then descTab:SetShown(show) end
     if descBox then descBox:SetShown(show) end

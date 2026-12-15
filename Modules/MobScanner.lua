@@ -93,10 +93,20 @@ local function buildMapButton()
     b:Hide()
     mapButton = b
     -- It isn't a child of the Minimap, so follow it hiding and showing (a cinematic, say).
-    Minimap:HookScript("OnShow", function() updateButton() end)
-    Minimap:HookScript("OnHide", function() updateButton() end)
+    Minimap:HookScript("OnShow", function() C_Timer.After(0, updateButton) end)
+    Minimap:HookScript("OnHide", function() C_Timer.After(0, updateButton) end)
     -- OpenMap re-anchors and resizes the Minimap as the zoom changes: re-hang the button after it.
-    local function follow() if mapButton:IsShown() then placeMapButton() end end
+    -- Deferred a frame: these hooks fire inside Blizzard's own layout code (Edit Mode re-anchors the
+    -- Minimap when a battleground loads), and our code must not run inside that call stack.
+    local queued
+    local function follow()
+        if queued then return end
+        queued = true
+        C_Timer.After(0, function()
+            queued = false
+            if mapButton:IsShown() then placeMapButton() end
+        end)
+    end
     for _, fn in ipairs({ "SetPoint", "ClearAllPoints", "SetSize", "SetWidth" }) do
         if Minimap[fn] then hooksecurefunc(Minimap, fn, follow) end
     end

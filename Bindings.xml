@@ -1,0 +1,5 @@
+<Bindings>
+    <Binding name="MULTITOOL_AUCTIONSEARCH" header="MULTITOOL" category="ADDONS">
+        if Multitool and Multitool.ToggleAuctionSearch then Multitool.ToggleAuctionSearch() end
+    </Binding>
+</Bindings>

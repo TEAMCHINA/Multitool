@@ -1212,6 +1212,8 @@ do
         if not star then
             star = CreateFrame("Button", nil, button)
             star:SetSize(16, 16)
+            -- the row keeps its hover highlight while the pointer is over the star
+            if star.SetPropagateMouseMotion then star:SetPropagateMouseMotion(true) end
             star:SetPoint("RIGHT", -6, 0)
             star.icon = star:CreateTexture(nil, "OVERLAY")
             star.icon:SetAllPoints()

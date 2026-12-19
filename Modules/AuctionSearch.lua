@@ -169,8 +169,23 @@ local function search(text)
     return results
 end
 
+-- Quality can lag behind the name: the game may know an item's name before the rest of its data.
+-- Try both sources; when neither has it, ask for the item and refresh when it arrives (white until then).
+local qualities = {}
+local function qualityOf(id)
+    local q = qualities[id]
+    if q then return q end
+    q = C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(id)
+    if not q and C_Item.GetItemInfo then q = select(3, C_Item.GetItemInfo(id)) end
+    if type(q) == "number" then qualities[id] = q return q end
+    if C_Item.RequestLoadItemDataByID and not pending[id] then
+        pending[id] = true
+        C_Item.RequestLoadItemDataByID(id)
+    end
+end
+
 local function qualityColor(id)
-    local q = C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(id)
+    local q = qualityOf(id)
     local c = q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q]
     if c then return c.r, c.g, c.b end
     return 1, 1, 1

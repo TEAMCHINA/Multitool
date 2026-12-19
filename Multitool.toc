@@ -17,9 +17,11 @@ Modules\LootReminder.lua
 Modules\PickLock.lua
 Modules\BulkBuy.lua
 Modules\AppearanceTip.lua
+Modules\DisenchantData.lua
 Modules\RecipeValue.lua
 Modules\AutoTurnIn.lua
 Modules\AutoFlight.lua
+Modules\NextFlight.lua
 Modules\SaltShaker.lua
 Modules\GoldTracker.lua
 Modules\RestIndicator.lua

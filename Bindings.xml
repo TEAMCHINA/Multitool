@@ -2,4 +2,7 @@
     <Binding name="MULTITOOL_AUCTIONSEARCH" header="MULTITOOL" category="ADDONS">
         if Multitool and Multitool.ToggleAuctionSearch then Multitool.ToggleAuctionSearch() end
     </Binding>
+    <Binding name="MULTITOOL_NEXTFLIGHT" category="ADDONS">
+        if Multitool and Multitool.ToggleNextFlight then Multitool.ToggleNextFlight() end
+    </Binding>
 </Bindings>

@@ -68,6 +68,7 @@ Key binding: **Key Bindings → AddOns → Multitool → Toggle auction search**
 | **QuestZone** | Objective tracker lists the current zone's quests first, tracking them if needed. |
 | **AutoTurnIn** | Turns in completed quests that have no reward choice. Hold Shift to skip. |
 | **AutoFlight** | Flight masters open the flight map directly. Hold Shift to skip. |
+| **NextFlight** | Pick a flight destination ahead of time; it is taken the next time a flight map opens. |
 | **Fishing** | With a fishing pole equipped, the Interact key casts Fishing, then reels in the bobber. |
 
 ### Alerts and tracking
@@ -107,6 +108,7 @@ Diagnostic commands open Multitool's copy window (select all, copy, paste) inste
 | `/mtlr` | LootReminder | Plays the loot reminder as a test ("Test Boss") |
 | `/mtmail` | MailDigest | Opens the mail digest window |
 | `/mtmail clear` | MailDigest | Deletes all saved digests |
+| `/mtnext [name\|clear]` | NextFlight | Toggles the next-flight picker; with a name picks that destination, `clear` cancels |
 | `/mtpl` | PickLock | Toggles a trace of the trade and Pick Lock steps; the log opens afterwards |
 | `/mtqi` | QuestItemCleanup | Opens the list of unused quest items |
 | `/mtqi reset` | QuestItemCleanup | Clears the ignore list |

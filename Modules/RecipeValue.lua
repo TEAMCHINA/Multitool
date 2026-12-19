@@ -116,6 +116,29 @@ local function analyse(item, data)
     return { cost = cost, complete = complete, sell = ahPrice(resultID), resultID = resultID }
 end
 
+-- What the crafted item disenchants into: one line per possible result with its chance, quantity
+-- range and Auctionator price (each), then the average value of a disenchant.
+local EXCLUDED_SLOTS = { INVTYPE_BODY = true, INVTYPE_TABARD = true, INVTYPE_BAG = true, INVTYPE_QUIVER = true }
+local function addDisenchant(tooltip, itemID)
+    if not (itemID and ns.DisenchantResults and C_Item.GetItemInfo) then return end
+    local _, _, quality, ilvl, _, _, _, _, equipLoc, _, _, classID = C_Item.GetItemInfo(itemID)
+    if not (plain(quality) and plain(ilvl) and plain(classID)) or EXCLUDED_SLOTS[equipLoc or ""] then return end
+    local results = ns.DisenchantResults(classID, quality, ilvl)
+    if not results then return end
+    tooltip:AddLine(" ")
+    local value, partial = 0, false
+    for _, r in ipairs(results) do
+        local chance = (r.pct % 1 == 0) and ("%d%%"):format(r.pct) or ("%.1f%%"):format(r.pct)
+        local qty = (r.min == r.max) and "" or (" (%d-%d)"):format(r.min, r.max)
+        local price = ahPrice(r.id)
+        tooltip:AddDoubleLine(("%s %s%s"):format(chance, r.name:lower(), qty),
+            price and coins(price) or "no price", 0.8, 0.8, 0.8, price and 1 or 0.7, price and 1 or 0.7, price and 1 or 0.7)
+        if price then value = value + price * r.pct / 100 * (r.min + r.max) / 2 else partial = true end
+    end
+    tooltip:AddDoubleLine("Disenchant value", coins(value) .. (partial and " +?" or ""), 1, 0.82, 0, 1, 1, 1)
+    tooltip:AddLine(" ")
+end
+
 local function onItemTooltip(tooltip, data)
     if not Multitool:IsEnabled("RecipeValue") then return end
     if not tooltip or SKIP[tooltip:GetName() or ""] then return end
@@ -143,6 +166,7 @@ local function onItemTooltip(tooltip, data)
         local listed = ahListed(r.resultID)
         tooltip:AddDoubleLine(listed and ("Sells for (AH) (%d currently listed)"):format(listed) or "Sells for (AH)",
             coins(r.sell), 1, 0.82, 0, 1, 1, 1)
+        addDisenchant(tooltip, r.resultID)
         -- The cut is shown on its own line; neither it nor the profit below counts it in.
         tooltip:AddDoubleLine("AH cut (5%)", coins(r.sell * 0.05), 1, 0.82, 0, 0.7, 0.7, 0.7)
         local profit = r.sell - r.cost
@@ -151,6 +175,7 @@ local function onItemTooltip(tooltip, data)
             1, 0.82, 0, g and 0.25 or 1, g and 1 or 0.35, g and 0.35 or 0.35)
     else
         tooltip:AddDoubleLine("Sells for (AH)", "no price", 1, 0.82, 0, 0.7, 0.7, 0.7)
+        addDisenchant(tooltip, r.resultID)
     end
     tooltip:Show()
 end
@@ -187,6 +212,14 @@ SlashCmdList["MTRECIPE"] = function(input)
             P(("  reagent id=%s x%s name=%s price=%s"):format(tostring(r[1]), tostring(r[2]), tostring(r[3]), tostring(r[1] and ahPrice(r[1]))))
         end
         P("result AH price: " .. tostring(resultID and ahPrice(resultID)))
+        if resultID and C_Item.GetItemInfo then
+            local _, _, quality, ilvl, minLevel, _, _, _, equipLoc, _, _, classID = C_Item.GetItemInfo(resultID)
+            P(("result item: quality=%s ilvl=%s requiredLevel=%s class=%s slot=%s"):format(
+                tostring(quality), tostring(ilvl), tostring(minLevel), tostring(classID), tostring(equipLoc)))
+            for _, r in ipairs(ns.DisenchantResults and ns.DisenchantResults(classID, quality, ilvl) or {}) do
+                P(("  disenchant: %s%% %s x%d-%d"):format(r.pct, r.name, r.min, r.max))
+            end
+        end
         if C_TooltipInfo and C_TooltipInfo.GetItemByID then
             local data = C_TooltipInfo.GetItemByID(itemID)
             P("-- tooltip lines")

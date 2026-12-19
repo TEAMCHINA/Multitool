@@ -16,6 +16,7 @@ local GroupFinder = Multitool:RegisterModule("GroupFinder", {
         descFilter = "",  -- only show entries whose description contains this
         classes = {},  -- CLASSFILE = false for hidden classes; missing = shown
         groupClasses = {},  -- same, for groups: hide a group that has any unchecked class in it
+        favorites = {},   -- activityID -> true; listed first in the activity dropdown
         groupRoles = {},  -- ROLE = { min =, max = } member counts a group must have; nil = no limit
     },
 })
@@ -195,7 +196,7 @@ local function setRoleIcon(tex, role)
     end
 end
 local ROLE_PRIORITY = { TANK = 1, HEALER = 2, DAMAGER = 3 }
-local SORTS = { "default", "role", "level" }
+local SORTS = { "default", "role", "level", "class" }
 
 local active = false     -- module enabled
 local hooked = false     -- UpdateResultList hook installed
@@ -250,6 +251,12 @@ end
 local function leaderClass(id)
     local p = C_LFGList.GetSearchResultPlayerInfo(id, 1)
     return type(p) == "table" and p.classFilename or nil
+end
+
+-- Localized class name of the leader, for sorting; unknown classes sort last.
+local function className(id)
+    local file = leaderClass(id)
+    return file and (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[file]) or file or "~"
 end
 
 -- A listing is a group when it has several members. (The open-slot counts can't tell them apart:
@@ -355,13 +362,13 @@ local function applyFilterAndSort()
             if pass then
                 kept[#kept + 1] = id
                 meta[id] = { isGroup = isGroup, pri = bestPriority(set),
-                    level = leaderLevel(id), pos = #kept }
+                    level = leaderLevel(id), class = className(id), pos = #kept }
             end
         end
 
         -- Sort only the individuals, and only within the slots they already occupy,
         -- so Blizzard's placement of the groups section is left untouched.
-        if s.sortBy == "role" or s.sortBy == "level" then
+        if s.sortBy == "role" or s.sortBy == "level" or s.sortBy == "class" then
             local slots, people = {}, {}
             for i, id in ipairs(kept) do
                 if not meta[id].isGroup then
@@ -373,6 +380,10 @@ local function applyFilterAndSort()
                 local x, y = meta[a], meta[b]
                 if s.sortBy == "role" then
                     if x.pri ~= y.pri then return x.pri < y.pri end
+                elseif s.sortBy == "class" then
+                    -- By class name, then highest level first within a class.
+                    if x.class ~= y.class then return x.class < y.class end
+                    if x.level ~= y.level then return x.level > y.level end
                 elseif x.level ~= y.level then
                     return x.level > y.level
                 end
@@ -381,6 +392,12 @@ local function applyFilterAndSort()
             for n, i in ipairs(slots) do kept[i] = people[n] end
         end
 
+        -- Remembered for the "Groups" / "Players" heading rows.
+        local nGroups = 0
+        for _, id in ipairs(kept) do
+            if meta[id].isGroup then nGroups = nGroups + 1 end
+        end
+        GroupFinder.counts = { groups = nGroups, players = #kept - nGroups }
         f.results = kept
         f.totalResults = #kept
         if f.UpdateResults then f:UpdateResults() end
@@ -941,8 +958,30 @@ local function updateDescription(row)
     end
 end
 
+-- Heading rows (a CategoryLabel and no result) read "Groups (N)" / "Players (N)" with the number
+-- left after filtering. Which heading it is comes from the word itself; any count already in the
+-- text (ours from a moment ago, or Blizzard's) is replaced.
+local function updateHeading(row)
+    local label = row.CategoryLabel
+    local counts = GroupFinder.counts
+    if not (active and label and counts and not row.resultID) then return end
+    local text = label:GetText()
+    if type(text) ~= "string" then return end
+    local base = text:gsub("%s*%(%d+%)%s*$", "")
+    local word = base:lower():match("^%s*(%a+)%s*$")
+    local n = (word == "groups" or word == "group") and counts.groups
+        or (word == "players" or word == "player") and counts.players
+    if not n then return end
+    local want = ("%s (%d)"):format(base, n)
+    if text ~= want then label:SetText(want) end
+end
+
 function updateAllRows()
     local f = _G.LFGBrowseFrame
+    if f and f.ScrollBox and f.ScrollBox.ForEachFrame then
+        f.ScrollBox:ForEachFrame(updateHeading)
+    end
+    f = _G.LFGBrowseFrame
     if f and f.ScrollBox and f.ScrollBox.ForEachFrame then
         f.ScrollBox:ForEachFrame(updateDescription)
     end
@@ -999,14 +1038,274 @@ do
     end
 end
 
+-- /mtgf menu: the next dropdown menu that opens is described in the copy window (owner, tag and
+-- the first entries), so the activity menu's structure can be seen.
+do
+    local armed, hookedMenu = false, false
+    local function describe(owner, desc)
+        local o = {}
+        o[#o + 1] = "owner: " .. tostring(owner and owner.GetName and owner:GetName())
+        local p, chain = owner, {}
+        for _ = 1, 4 do
+            p = p and p.GetParent and p:GetParent()
+            if not p then break end
+            chain[#chain + 1] = tostring(p.GetName and p:GetName())
+        end
+        o[#o + 1] = "parents: " .. table.concat(chain, " < ")
+        o[#o + 1] = "tag: " .. tostring(desc and desc.tag)
+        local keys = {}
+        for k, v in pairs(desc or {}) do keys[#keys + 1] = tostring(k) .. "<" .. type(v) .. ">" end
+        table.sort(keys)
+        o[#o + 1] = "desc keys: " .. table.concat(keys, ", ")
+        local n = 0
+        local ok, err = pcall(function()
+            for i, e in desc:EnumerateElementDescriptions() do
+                n = n + 1
+                if n <= 10 then
+                    local d = {}
+                    for k, v in pairs(e) do
+                        if type(v) == "string" or type(v) == "number" or type(v) == "boolean" then
+                            d[#d + 1] = tostring(k) .. "=" .. tostring(v)
+                        end
+                    end
+                    table.sort(d)
+                    o[#o + 1] = ("  [%s] %s"):format(tostring(i), table.concat(d, " "))
+                    if n <= 2 then
+                        local fk = {}
+                        for k, v in pairs(e) do
+                            if type(v) ~= "string" and type(v) ~= "number" and type(v) ~= "boolean" then
+                                fk[#fk + 1] = tostring(k) .. "<" .. type(v) .. ">"
+                            end
+                        end
+                        table.sort(fk)
+                        o[#o + 1] = "     other fields: " .. table.concat(fk, ", ")
+                    end
+                end
+            end
+        end)
+        local dk = {}
+        for k, v in pairs(owner or {}) do
+            local key = tostring(k)
+            if key:lower():find("menu") or key:lower():find("select") or key:lower():find("gener") then
+                dk[#dk + 1] = key .. "<" .. type(v) .. ">"
+            end
+        end
+        table.sort(dk)
+        o[#o + 1] = "owner menu fields: " .. table.concat(dk, ", ")
+        o[#o + 1] = "entries: " .. n .. (ok and "" or (" (error: " .. tostring(err) .. ")"))
+        showCopy(table.concat(o, "\n"))
+    end
+    local orig = SlashCmdList["MTGF"]
+    SlashCmdList["MTGF"] = function(input)
+        if (input or ""):lower() ~= "menu" then return orig(input) end
+        armed = true
+        if not hookedMenu and Menu and Menu.GetManager then
+            hookedMenu = true
+            hooksecurefunc(Menu.GetManager(), "OpenMenu", function(_, owner, desc)
+                if not armed then return end
+                armed = false
+                C_Timer.After(0, function() describe(owner, desc) end)
+            end)
+        end
+        Multitool.Print("open the activity dropdown now; its structure will be shown")
+    end
+end
+
+-- Favorite activities: the activity dropdown's menu is rebuilt with starred activities listed first.
+-- The game's menu generator is run against a recorder (every call is noted, nothing is built), then the
+-- calls are replayed on the real menu with the favorites moved to the top under a "Favorites" title.
+-- Each activity row gets a star at its right edge to turn the favorite on and off.
+do
+    local function recorder()
+        local rec = { calls = {} }
+        return setmetatable(rec, { __index = function(t, method)
+            return function(_, ...)
+                local sub = recorder()
+                t.calls[#t.calls + 1] = { method = method, args = { n = select("#", ...), ... }, sub = sub }
+                return sub
+            end
+        end })
+    end
+
+    local function replay(target, rec)
+        for _, c in ipairs(rec.calls) do
+            local ret = target[c.method](target, unpack(c.args, 1, c.args.n))
+            if type(ret) == "table" and #c.sub.calls > 0 then replay(ret, c.sub) end
+        end
+    end
+
+    local function activityID(c)
+        local text = c.args[1]
+        if c.method == "CreateCheckbox" and type(text) == "string" and text:find("^%s") then
+            return c.args[4]
+        end
+    end
+
+    local dd, orig, wrapper
+
+    local function toggleFavorite(id)
+        local favs = GroupFinder.settings.favorites
+        favs[id] = (not favs[id]) or nil
+        if not dd then return end
+        -- the open menu's rows are reused as it rebuilds, which left stars pointing at the wrong
+        -- activity; close it, rebuild, and open it again so every row is drawn fresh
+        dd:CloseMenu()
+        dd:GenerateMenu()
+        C_Timer.After(0, function() pcall(dd.OpenMenu, dd) end)
+    end
+
+    local function hasAtlas(name)
+        return C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(name) ~= nil
+    end
+    local function pickAtlas(list)
+        for _, name in ipairs(list) do if hasAtlas(name) then return name end end
+    end
+    local STAR_ON = { "auctionhouse-icon-favorite", "PetJournal-FavoritesIcon", "poi-workorders" }
+    local STAR_OFF = { "auctionhouse-icon-favorite-off" }
+
+    local function paintStar(star, on)
+        local onAtlas, offAtlas = pickAtlas(STAR_ON), pickAtlas(STAR_OFF)
+        star.icon:SetShown(onAtlas ~= nil)
+        star.fallback:SetShown(onAtlas == nil)
+        if onAtlas then
+            star.icon:SetAtlas((on or not offAtlas) and onAtlas or offAtlas)
+            star.icon:SetDesaturated(not on and not offAtlas)
+            star.icon:SetAlpha(on and 1 or (offAtlas and 0.8 or 0.35))
+        else
+            star.fallback:SetText(on and "|cffffd100*|r" or "|cff777777*|r")
+        end
+    end
+
+    -- an activity row is a checkbox whose text is indented; the group header ("Dungeons") is not
+    local function rowID(d)
+        if type(d) == "table" and d.isCheckbox and type(d.text) == "string" and d.text:find("^%s") then
+            return d.data
+        end
+    end
+
+    -- Menu rows are reused, so a star never trusts what it was last given: it asks its row which
+    -- description it is showing now (falling back to the one the initializer saw) every time.
+    local function starDesc(star)
+        local row = star:GetParent()
+        local d = row.GetElementDescription and row:GetElementDescription()
+        return d or star.desc
+    end
+
+    local function refreshStar(star)
+        local id = rowID(starDesc(star))
+        star.id = id
+        if not id then
+            star.shown = nil
+            star:Hide()
+            return
+        end
+        local on = GroupFinder.settings.favorites[id] and true or false
+        if star.shown ~= id or star.painted ~= on then
+            star.shown, star.painted = id, on
+            paintStar(star, on)
+        end
+        star:Show()
+    end
+
+    local function starInit(button, description)
+        local star = button.MultitoolStar
+        if not star then
+            star = CreateFrame("Button", nil, button)
+            star:SetSize(16, 16)
+            star:SetPoint("RIGHT", -6, 0)
+            star.icon = star:CreateTexture(nil, "OVERLAY")
+            star.icon:SetAllPoints()
+            star.fallback = star:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            star.fallback:SetAllPoints()
+            star:SetScript("OnClick", function(self)
+                refreshStar(self)
+                if self.id then toggleFavorite(self.id) end
+            end)
+            star:SetScript("OnEnter", function(self)
+                refreshStar(self)
+                if not self.id then return end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:SetText(GroupFinder.settings.favorites[self.id] and "Remove from favorites"
+                    or "Add to favorites")
+                GameTooltip:Show()
+            end)
+            star:SetScript("OnLeave", GameTooltip_Hide)
+            star:SetScript("OnUpdate", refreshStar)   -- cheap: repaints only when the row changed
+            button.MultitoolStar = star
+        end
+        star.desc = description
+        refreshStar(star)
+    end
+
+    local function build(owner, root, ...)
+        local rec = recorder()
+        orig(owner, rec, ...)
+        local favs = GroupFinder.settings.favorites
+        local head, favCalls, rest = {}, {}, {}
+        local seenRow = false
+        for _, c in ipairs(rec.calls) do
+            local id = activityID(c)
+            if id and favs[id] then
+                favCalls[#favCalls + 1] = c
+            else
+                if not seenRow and c.method:find("^Create") then seenRow = true end
+                if seenRow then rest[#rest + 1] = c else head[#head + 1] = c end
+            end
+        end
+        local function run(c)
+            local ret = root[c.method](root, unpack(c.args, 1, c.args.n))
+            if type(ret) == "table" then
+                if #c.sub.calls > 0 then replay(ret, c.sub) end
+                if c.method == "CreateCheckbox" and ret.AddInitializer then
+                    ret:AddInitializer(starInit)
+                end
+            end
+        end
+        for _, c in ipairs(head) do run(c) end
+        if #favCalls > 0 then
+            root:CreateTitle("Favorites")
+            for _, c in ipairs(favCalls) do run(c) end
+            root:CreateDivider()
+        end
+        for _, c in ipairs(rest) do run(c) end
+    end
+
+    local function install()
+        local f = _G.LFGBrowseFrameActivityDropdown
+        if not (f and f.menuGenerator) then return false end
+        dd = f
+        if dd.menuGenerator == wrapper then return true end
+        orig = dd.menuGenerator
+        wrapper = function(owner, root, ...)
+            if not active then return orig(owner, root, ...) end
+            local ok, err = pcall(build, owner, root, ...)
+            if not ok then
+                -- fall back to the game's own menu rather than leave it half built
+                Multitool.Print("favorites failed: " .. tostring(err))
+                orig(owner, root, ...)
+            end
+        end
+        dd.menuGenerator = wrapper
+        if not dd.MultitoolFavHook then
+            dd.MultitoolFavHook = true
+            hooksecurefunc(dd, "SetupMenu", function() C_Timer.After(0, GroupFinder.InstallFavorites) end)
+        end
+        dd:GenerateMenu()
+        return true
+    end
+    GroupFinder.InstallFavorites = install
+end
+
 local loader = CreateFrame("Frame")
 loader:RegisterEvent("ADDON_LOADED")
 loader:SetScript("OnEvent", function()
     if active and not hooked then trySetup() end
+    if active and GroupFinder.InstallFavorites then GroupFinder.InstallFavorites() end
 end)
 
 function GroupFinder:OnEnable()
     active = true
+    if GroupFinder.InstallFavorites then GroupFinder.InstallFavorites() end
     if hooked then
         setVisible(true)
         updateButtons()

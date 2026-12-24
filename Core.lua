@@ -16,6 +16,8 @@ Multitool.Print = print_
 -- Register a module. Fields (all optional except name):
 --   desc      short description shown in /mt list
 --   defaults  table merged into MultitoolDB.modules[name].settings
+--   perCharacter  true = the settings are kept per character (MultitoolDB.characters) instead of
+--             account-wide; a character's first login copies the account-wide values in
 --   OnInit    called once at PLAYER_LOGIN, after settings are loaded
 --   OnEnable  called when the module becomes active
 --   OnDisable called when the module is turned off (undo hooks/frames here)
@@ -41,9 +43,22 @@ function Multitool:IsEnabled(name)
     return MultitoolDB and modState(name).enabled
 end
 
--- Settings table for a module, with its defaults filled in.
+-- Settings table for a module. Per-character modules keep theirs under the character's own entry;
+-- the first time a character loads one it starts from a copy of the old account-wide settings.
+local function settingsFor(name)
+    local st = modState(name)
+    local mod = modules[name]
+    if not (mod and mod.perCharacter) then return st.settings end
+    local key = UnitName("player") .. "-" .. GetRealmName()
+    MultitoolDB.characters = MultitoolDB.characters or {}
+    local char = MultitoolDB.characters[key] or {}
+    MultitoolDB.characters[key] = char
+    char[name] = char[name] or CopyTable(st.settings)
+    return char[name]
+end
+
 function Multitool:GetSettings(name)
-    return modState(name).settings
+    return settingsFor(name)
 end
 
 function Multitool:SetEnabled(name, enabled)
@@ -64,10 +79,11 @@ local function initModules()
     for _, name in ipairs(order) do
         local mod = modules[name]
         local st = modState(name)
+        local settings = settingsFor(name)
         for k, v in pairs(mod.defaults or {}) do
-            if st.settings[k] == nil then st.settings[k] = v end
+            if settings[k] == nil then settings[k] = type(v) == "table" and CopyTable(v) or v end
         end
-        mod.settings = st.settings
+        mod.settings = settings
         -- Each step is isolated: a module that fails must not stop the ones after it from loading.
         if mod.OnInit then
             local ok, err = pcall(mod.OnInit, mod)

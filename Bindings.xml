@@ -5,4 +5,10 @@
     <Binding name="MULTITOOL_NEXTFLIGHT" category="ADDONS">
         if Multitool and Multitool.ToggleNextFlight then Multitool.ToggleNextFlight() end
     </Binding>
+    <Binding name="MULTITOOL_POISONCRAFT" category="ADDONS">
+        if Multitool and Multitool.CraftMissingPoison then Multitool.CraftMissingPoison() end
+    </Binding>
+    <Binding name="MULTITOOL_POISONUI" category="ADDONS">
+        if Multitool and Multitool.TogglePoisonMaint then Multitool.TogglePoisonMaint() end
+    </Binding>
 </Bindings>

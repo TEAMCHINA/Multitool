@@ -7,6 +7,7 @@ local P = Multitool.Print
 
 local GroupFinder = Multitool:RegisterModule("GroupFinder", {
     desc = "Role filter and sort buttons for the group finder (/mtgf = debug probe).",
+    perCharacter = true,   -- filters, sort and favorites are saved per character
     defaults = {
         roles = { TANK = true, HEALER = true, DAMAGER = true },
         sortBy = "role",
@@ -278,7 +279,8 @@ local function hasHiddenClass(id, info)
     return false
 end
 
--- True when a group's count of some role falls outside the min/max set for it (inclusive).
+-- True when a group's count of some role (or its total size, key TOTAL) falls outside the min/max set
+-- for it (inclusive).
 local function rolesOutOfRange(id)
     local limits = GroupFinder.settings.groupRoles
     if not (limits and next(limits)) then return false end
@@ -286,6 +288,14 @@ local function rolesOutOfRange(id)
     if type(counts) ~= "table" then return false end
     for role, limit in pairs(limits) do
         local n = counts[role] or 0
+        if role == "TOTAL" then
+            local info = C_LFGList.GetSearchResultInfo(id)
+            n = info and info.numMembers
+            if not n then
+                n = 0
+                for _, v in pairs(counts) do if type(v) == "number" then n = n + v end end
+            end
+        end
         if (limit.min and n < limit.min) or (limit.max and n > limit.max) then return true end
     end
     return false
@@ -703,9 +713,10 @@ local function createUI(f)
     groupWindow, syncGroupClasses = classPopup("MultitoolGroupFilter", "Group filters", groupArrow, "groupClasses")
 
     -- Under the classes in the group popup: how many of each role a group must have.
-    local ROLE_LABEL = { TANK = "Tanks", HEALER = "Healers", DAMAGER = "DPS" }
+    local ROLE_LABEL = { TANK = "Tanks", HEALER = "Healers", DAMAGER = "DPS", TOTAL = "Players" }
+    local LIMIT_ROWS = { "TANK", "HEALER", "DAMAGER", "TOTAL" }   -- TOTAL: the group's whole size
     local top = -30 - (#classes + 1) * ROW - 8
-    groupWindow:SetHeight(groupWindow:GetHeight() + 24 + #ROLES * ROW)
+    groupWindow:SetHeight(groupWindow:GetHeight() + 24 + #LIMIT_ROWS * ROW)
     local function caption(text, x, y)
         local fs = groupWindow:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         fs:SetPoint("TOPLEFT", x, y)
@@ -715,7 +726,7 @@ local function createUI(f)
     caption("Min", 100, top)
     caption("Max", 144, top)
     local roleBoxes = {}
-    for i, role in ipairs(ROLES) do
+    for i, role in ipairs(LIMIT_ROWS) do
         local y = top - 18 - (i - 1) * ROW
         local label = groupWindow:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         label:SetPoint("TOPLEFT", 18, y - 4)
@@ -782,7 +793,7 @@ local function createUI(f)
                 GameTooltip:AddLine(c.name, classRGB(c.file))
             end
         end
-        for _, role in ipairs(ROLES) do
+        for _, role in ipairs(LIMIT_ROWS) do
             local limit = GroupFinder.settings.groupRoles[role]
             if limit then
                 GameTooltip:AddLine(("%s: %s to %s"):format(ROLE_LABEL[role], limit.min or "any", limit.max or "any"), 1, 1, 1)

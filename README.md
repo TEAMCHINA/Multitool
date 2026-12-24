@@ -69,6 +69,10 @@ Key binding: **Key Bindings → AddOns → Multitool → Toggle auction search**
 | **AutoTurnIn** | Turns in completed quests that have no reward choice. Hold Shift to skip. |
 | **AutoFlight** | Flight masters open the flight map directly. Hold Shift to skip. |
 | **NextFlight** | Pick a flight destination ahead of time; it is taken the next time a flight map opens. |
+| **StealthPing** | While stealthed, loops a sonar ping near mobs on your see-stealth list and lists them in a movable window. Off in parties unless you confirm. |
+| **SwipeHistory** | Movable window of the last 10 units you mouse-overed. Click to target, right-click to skull; optional PvP-only mode (on by default in battlegrounds). |
+| **PersonalSpace** | On-screen alert and sound when a friendly player is within a few yards (default 8), for dodging splash damage. Group members use exact distance; others use friendly nameplates. |
+| **PoisonMaint** | Keep a set number of each poison on you; a key (or `/mtpoison craft`) crafts one missing poison per press. Poisons are learned by opening your Poisons window once. |
 | **Fishing** | With a fishing pole equipped, the Interact key casts Fishing, then reels in the bobber. |
 
 ### Alerts and tracking
@@ -109,6 +113,10 @@ Diagnostic commands open Multitool's copy window (select all, copy, paste) inste
 | `/mtmail` | MailDigest | Opens the mail digest window |
 | `/mtmail clear` | MailDigest | Deletes all saved digests |
 | `/mtnext [name\|clear]` | NextFlight | Toggles the next-flight picker; with a name picks that destination, `clear` cancels |
+| `/mts add\|remove\|list\|range ...` | StealthPing | Manages the see-stealth list and settings (`/mts` alone shows every option) |
+| `/mtswipe [clear\|pvp\|friendly]` | SwipeHistory | Toggles the mouseover history window; `clear` empties it, `pvp` flips PvP-only mode, `friendly` flips tracking friendly units |
+| `/mtspace [radius N\|sound on\|off\|combat on\|off\|unlock\|test\|debug]` | PersonalSpace | Toggles the alert; the options set the radius, sound, combat-only, move the alert, test it, or show what the game hides |
+| `/mtpoison [craft\|status\|debug\|<poison> <count>]` | PoisonMaint | Opens the poison target window; `craft` crafts one missing poison, `status` shows what is missing, `<poison> <count>` sets a target |
 | `/mtpl` | PickLock | Toggles a trace of the trade and Pick Lock steps; the log opens afterwards |
 | `/mtqi` | QuestItemCleanup | Opens the list of unused quest items |
 | `/mtqi reset` | QuestItemCleanup | Clears the ignore list |

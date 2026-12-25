@@ -114,6 +114,16 @@ local function craftMissing()
     end
     local r, have, want = nextMissing()
     if not r then
+        -- Stocked: close the Poisons window the craft key opened (only if Poisons is what's open).
+        local pok, pinfo = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
+        if pok and type(pinfo) == "table"
+            and (pinfo.professionID == POISONS_PROFESSION_ID or pinfo.professionName == "Poisons") then
+            if ProfessionsFrame and ProfessionsFrame:IsShown() then
+                HideUIPanel(ProfessionsFrame)
+            elseif C_TradeSkillUI.CloseTradeSkill then
+                pcall(C_TradeSkillUI.CloseTradeSkill)
+            end
+        end
         local any
         for _, w in pairs(S().want) do if w and w > 0 then any = true end end
         Multitool.Print(any and "all poisons are stocked" or "no poison targets set (/mtpoison)")

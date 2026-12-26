@@ -73,6 +73,7 @@ Key binding: **Key Bindings → AddOns → Multitool → Toggle auction search**
 | **SwipeHistory** | Movable window of the last 10 units you mouse-overed. Click to target, right-click to skull; optional PvP-only mode (on by default in battlegrounds). |
 | **PersonalSpace** | On-screen alert and sound when a friendly player is within a few yards (default 8), for dodging splash damage. Group members use exact distance; others use friendly nameplates. |
 | **PoisonMaint** | Keep a set number of each poison on you; a key (or `/mtpoison craft`) crafts one missing poison per press. Poisons are learned by opening your Poisons window once. |
+| **Init** | Save your settings (game settings, chat windows, action bars, Edit Mode layout, Multitool settings) as named profiles and apply one on a new character. |
 | **Fishing** | With a fishing pole equipped, the Interact key casts Fishing, then reels in the bobber. |
 
 ### Alerts and tracking
@@ -117,6 +118,7 @@ Diagnostic commands open Multitool's copy window (select all, copy, paste) inste
 | `/mtswipe [clear\|pvp\|friendly]` | SwipeHistory | Toggles the mouseover history window; `clear` empties it, `pvp` flips PvP-only mode, `friendly` flips tracking friendly units |
 | `/mtspace [radius N\|sound on\|off\|combat on\|off\|unlock\|test\|debug]` | PersonalSpace | Toggles the alert; the options set the radius, sound, combat-only, move the alert, test it, or show what the game hides |
 | `/mtpoison [craft\|status\|debug\|<poison> <count>]` | PoisonMaint | Opens the poison target window; `craft` crafts one missing poison, `status` shows what is missing, `<poison> <count>` sets a target |
+| `/mtinit save [profile]` / `/mtinit [profile]` | Init | Saves this character's settings as a profile / applies a profile (then `/reload`); also `list`, `show`, `delete`, `layout`, `cvar`, `probe` |
 | `/mtpl` | PickLock | Toggles a trace of the trade and Pick Lock steps; the log opens afterwards |
 | `/mtqi` | QuestItemCleanup | Opens the list of unused quest items |
 | `/mtqi reset` | QuestItemCleanup | Clears the ignore list |

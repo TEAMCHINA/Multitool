@@ -18,6 +18,7 @@ local GroupFinder = Multitool:RegisterModule("GroupFinder", {
         classes = {},  -- CLASSFILE = false for hidden classes; missing = shown
         groupClasses = {},  -- same, for groups: hide a group that has any unchecked class in it
         favorites = {},   -- activityID -> true; listed first in the activity dropdown
+        favoritesOn = true,   -- false = leave the activity dropdown alone (/mtgf favorites off)
         groupRoles = {},  -- ROLE = { min =, max = } member counts a group must have; nil = no limit
     },
 })
@@ -144,6 +145,18 @@ end
 
 SLASH_MTGF1 = "/mtgf"
 SlashCmdList["MTGF"] = function(input)
+    local sub, val = (input or ""):lower():match("^%s*(%S*)%s*(%S*)")
+    if sub == "favorites" then
+        -- /mtgf favorites [on|off]: one line in chat, no debug window
+        local settings = GroupFinder.settings
+        if val == "debug" then
+            showCopy(GroupFinder.menuDebug or "open the activity dropdown first, then run this again")
+            return
+        end
+        if val == "on" or val == "off" then settings.favoritesOn = (val == "on") end
+        Multitool.Print("favorites are " .. (settings.favoritesOn == false and "off" or "on"))
+        return
+    end
     wipe(lines)
     local arg = (input or ""):lower()
     if arg == "members" then
@@ -1122,37 +1135,13 @@ do
     end
 end
 
--- Favorite activities: the activity dropdown's menu is rebuilt with starred activities listed first.
--- The game's menu generator is run against a recorder (every call is noted, nothing is built), then the
--- calls are replayed on the real menu with the favorites moved to the top under a "Favorites" title.
--- Each activity row gets a star at its right edge to turn the favorite on and off.
+-- Favorite activities: starred activities are listed first in the activity dropdown, under a "Favorites"
+-- title, and each activity row gets a star at its right edge to turn the favorite on and off.
+-- This uses Menu.ModifyMenu, the game's hook for addons to change a menu: its callback runs apart from
+-- the game's own code, so (unlike replacing the dropdown's menuGenerator, which tainted the group
+-- finder and broke the refresh button) nothing here spreads into Blizzard's execution.
 do
-    local function recorder()
-        local rec = { calls = {} }
-        return setmetatable(rec, { __index = function(t, method)
-            return function(_, ...)
-                local sub = recorder()
-                t.calls[#t.calls + 1] = { method = method, args = { n = select("#", ...), ... }, sub = sub }
-                return sub
-            end
-        end })
-    end
-
-    local function replay(target, rec)
-        for _, c in ipairs(rec.calls) do
-            local ret = target[c.method](target, unpack(c.args, 1, c.args.n))
-            if type(ret) == "table" and #c.sub.calls > 0 then replay(ret, c.sub) end
-        end
-    end
-
-    local function activityID(c)
-        local text = c.args[1]
-        if c.method == "CreateCheckbox" and type(text) == "string" and text:find("^%s") then
-            return c.args[4]
-        end
-    end
-
-    local dd, orig, wrapper
+    local dd
 
     local function toggleFavorite(id)
         local favs = GroupFinder.settings.favorites
@@ -1189,7 +1178,7 @@ do
 
     -- an activity row is a checkbox whose text is indented; the group header ("Dungeons") is not
     local function rowID(d)
-        if type(d) == "table" and d.isCheckbox and type(d.text) == "string" and d.text:find("^%s") then
+        if type(d) == "table" and (d.isCheckbox or d.multitoolFavorite) and type(d.text) == "string" and d.text:find("^%s") then
             return d.data
         end
     end
@@ -1250,60 +1239,45 @@ do
         refreshStar(star)
     end
 
-    local function build(owner, root, ...)
-        local rec = recorder()
-        orig(owner, rec, ...)
+    -- The menu object offers Insert but no way to remove or reorder rows, so the Favorites section is a
+    -- copy of the starred rows placed above the normal list (the originals stay where they were).
+    local warned
+    local function modify(owner, root)
+        if not active or GroupFinder.settings.favoritesOn == false then return end
         local favs = GroupFinder.settings.favorites
-        local head, favCalls, rest = {}, {}, {}
-        local seenRow = false
-        for _, c in ipairs(rec.calls) do
-            local id = activityID(c)
-            if id and favs[id] then
-                favCalls[#favCalls + 1] = c
-            else
-                if not seenRow and c.method:find("^Create") then seenRow = true end
-                if seenRow then rest[#rest + 1] = c else head[#head + 1] = c end
+        local rows = {}
+        for _, d in root:EnumerateElementDescriptions() do
+            local id = rowID(d)
+            if id then
+                if d.AddInitializer then d:AddInitializer(starInit) end
+                if favs[id] then rows[#rows + 1] = d end
             end
         end
-        local function run(c)
-            local ret = root[c.method](root, unpack(c.args, 1, c.args.n))
-            if type(ret) == "table" then
-                if #c.sub.calls > 0 then replay(ret, c.sub) end
-                if c.method == "CreateCheckbox" and ret.AddInitializer then
-                    ret:AddInitializer(starInit)
-                end
+        if #rows == 0 then return end
+        local ok, err = pcall(function()
+            local pos = 1
+            root:Insert(MenuUtil.CreateTitle("Favorites"), pos); pos = pos + 1
+            for _, d in ipairs(rows) do
+                local clone = MenuUtil.CreateCheckbox(d.text, d.isSelected, function() end, d.data)
+                if clone.SetResponder and d.responder then clone:SetResponder(d.responder) end
+                clone.multitoolFavorite = true
+                clone:AddInitializer(starInit)
+                root:Insert(clone, pos); pos = pos + 1
             end
+            root:Insert(MenuUtil.CreateDivider(), pos)
+        end)
+        if not ok and not warned then
+            warned = true
+            Multitool.Print("favorites: couldn't add the Favorites section: " .. tostring(err))
         end
-        for _, c in ipairs(head) do run(c) end
-        if #favCalls > 0 then
-            root:CreateTitle("Favorites")
-            for _, c in ipairs(favCalls) do run(c) end
-            root:CreateDivider()
-        end
-        for _, c in ipairs(rest) do run(c) end
     end
 
+    local registered
     local function install()
-        local f = _G.LFGBrowseFrameActivityDropdown
-        if not (f and f.menuGenerator) then return false end
-        dd = f
-        if dd.menuGenerator == wrapper then return true end
-        orig = dd.menuGenerator
-        wrapper = function(owner, root, ...)
-            if not active then return orig(owner, root, ...) end
-            local ok, err = pcall(build, owner, root, ...)
-            if not ok then
-                -- fall back to the game's own menu rather than leave it half built
-                Multitool.Print("favorites failed: " .. tostring(err))
-                orig(owner, root, ...)
-            end
-        end
-        dd.menuGenerator = wrapper
-        if not dd.MultitoolFavHook then
-            dd.MultitoolFavHook = true
-            hooksecurefunc(dd, "SetupMenu", function() C_Timer.After(0, GroupFinder.InstallFavorites) end)
-        end
-        dd:GenerateMenu()
+        dd = _G.LFGBrowseFrameActivityDropdown
+        if registered or not (Menu and Menu.ModifyMenu) then return registered or false end
+        registered = true
+        Menu.ModifyMenu("MENU_LFG_BROWSE_ACTIVITY", function(owner, root) pcall(modify, owner, root) end)
         return true
     end
     GroupFinder.InstallFavorites = install

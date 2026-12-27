@@ -26,6 +26,12 @@ local mobLevels = {}                          -- mob name -> level, learnt from 
 local killPattern
 local frame
 
+-- nil for a secret value (restricted data the addon may read but not store or index by).
+local function plain(v)
+    if type(issecretvalue) == "function" and issecretvalue(v) then return nil end
+    return v
+end
+
 local function thousands(n)
     n = math.floor(n + 0.5)
     local s = tostring(math.abs(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
@@ -222,7 +228,8 @@ end
 
 local function learnLevel(unit)
     if UnitExists(unit) and not UnitIsPlayer(unit) then
-        local name, lvl = UnitName(unit), UnitLevel(unit)
+        -- Names and levels can come back as secret values, which can't be used as keys.
+        local name, lvl = plain(UnitName(unit)), plain(UnitLevel(unit))
         if name and lvl then mobLevels[name] = lvl end
     end
 end
@@ -256,7 +263,9 @@ function XPTracker:OnInit()
         if event == "PLAYER_XP_UPDATE" or event == "PLAYER_LEVEL_UP" then
             onXPUpdate()
         elseif event == "CHAT_MSG_COMBAT_XP_GAIN" then
-            local name, amount = tostring(arg1):match(killPattern)
+            local msg = plain(arg1)
+            local name, amount
+            if type(msg) == "string" then name, amount = msg:match(killPattern) end
             if name and amount then addKill(name, tonumber(amount)) end
         elseif event == "PLAYER_TARGET_CHANGED" then
             learnLevel("target")

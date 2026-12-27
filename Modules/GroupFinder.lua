@@ -314,9 +314,11 @@ local function rolesOutOfRange(id)
     return false
 end
 
+local applyFilterAndSort   -- defined further down
+-- Re-applies the filters to the list on screen. Deliberately not f:UpdateResultList(): running that
+-- from an addon click would make Blizzard's code write its state under our taint.
 local function refreshList()
-    local f = _G.LFGBrowseFrame
-    if f and f.UpdateResultList then f:UpdateResultList() end
+    applyFilterAndSort(true)
 end
 
 local function updateButtons()
@@ -336,20 +338,45 @@ local function updateButtons()
     if updateClassUI then updateClassUI() end
 end
 
-local function applyFilterAndSort()
+-- Replaces what the result list shows with the filtered, sorted entries. This only builds a new data
+-- provider for the scroll box (same node shapes Blizzard uses: a divider node per section with the
+-- results as its children) and hands it over. It does NOT write LFGBrowseFrame.results/.totalResults
+-- or call UpdateResults: values an addon writes there are tainted, and the group finder's own code
+-- then taints its category/tab state and refuses to Search() when you list or join.
+local function showResults(f, kept, meta)
+    local sb = f.ScrollBox
+    if not (sb and sb.SetDataProvider and CreateTreeDataProvider) then return end
+    local dp = CreateTreeDataProvider()
+    local index = 0
+    for _, wantGroups in ipairs({ true, false }) do
+        local section
+        for _, id in ipairs(kept) do
+            if meta[id].isGroup == wantGroups then
+                if not section then section = dp:Insert({ dividerType = wantGroups and 2 or 1 }) end
+                index = index + 1
+                section:Insert({ category = wantGroups and 2 or 1, index = index, resultID = id })
+            end
+        end
+    end
+    sb:SetDataProvider(dp, (ScrollBoxConstants and ScrollBoxConstants.RetainScrollPosition) or true)
+end
+
+-- force: rebuild even while the module is off (with no filtering), to put Blizzard's list back.
+function applyFilterAndSort(force)
     local f = _G.LFGBrowseFrame
-    if not (active and f) or busy then return end
+    if not f or busy or not (active or force == true) then return end
+    local filtering = active
     busy = true
     local ok, err = pcall(function()
         local s = GroupFinder.settings
-        local _, all = C_LFGList.GetFilteredSearchResults()
-        if type(all) ~= "table" then return end
-        -- Keep Blizzard's own ordering as the base if its sorter works in place.
+        -- Blizzard's own list and order, read only: we never write to the frame's own fields.
         local base = {}
-        for i, id in ipairs(all) do base[i] = id end
-        if LFGBrowseUtil_SortSearchResults then
-            local sorted = LFGBrowseUtil_SortSearchResults(base)
-            if type(sorted) == "table" then base = sorted end
+        if type(f.results) == "table" and #f.results > 0 then
+            for i, id in ipairs(f.results) do base[i] = id end
+        else
+            local _, all = C_LFGList.GetFilteredSearchResults()
+            if type(all) ~= "table" then return end
+            for i, id in ipairs(all) do base[i] = id end
         end
 
         local kept, meta = {}, {}
@@ -359,28 +386,32 @@ local function applyFilterAndSort()
             local isGroup = isGroupResult(id, info)
             -- Groups are hidden only by the Groups toggle; the role buttons filter individuals.
             local pass = isGroup or not any
-            if isGroup then pass = s.showGroups ~= false and not hasHiddenClass(id, info) and not rolesOutOfRange(id) end
-            if not pass and not isGroup then
-                for role in pairs(set) do
-                    if s.roles[role] then pass = true break end
+            if filtering then
+                if isGroup then pass = s.showGroups ~= false and not hasHiddenClass(id, info) and not rolesOutOfRange(id) end
+                if not pass and not isGroup then
+                    for role in pairs(set) do
+                        if s.roles[role] then pass = true break end
+                    end
                 end
-            end
-            -- Class filter, individuals only; an unknown class is let through.
-            if pass and not isGroup then
-                local class = leaderClass(id)
-                if class and s.classes and s.classes[class] == false then pass = false end
-            end
-            -- Description filter: case-insensitive substring of the entry's description.
-            local want = (s.descFilter or ""):lower()
-            if pass and want ~= "" then
-                local comment = info and info.comment or ""
-                if not comment:lower():find(want, 1, true) then pass = false end
-            end
-            -- Minimum level applies to individuals only; an unknown level (0) is let through.
-            local minLevel = s.minLevel or 0
-            if pass and not isGroup and minLevel > 0 then
-                local level = leaderLevel(id)
-                if level > 0 and level < minLevel then pass = false end
+                -- Class filter, individuals only; an unknown class is let through.
+                if pass and not isGroup then
+                    local class = leaderClass(id)
+                    if class and s.classes and s.classes[class] == false then pass = false end
+                end
+                -- Description filter: case-insensitive substring of the entry's description.
+                local want = (s.descFilter or ""):lower()
+                if pass and want ~= "" then
+                    local comment = info and info.comment or ""
+                    if not comment:lower():find(want, 1, true) then pass = false end
+                end
+                -- Minimum level applies to individuals only; an unknown level (0) is let through.
+                local minLevel = s.minLevel or 0
+                if pass and not isGroup and minLevel > 0 then
+                    local level = leaderLevel(id)
+                    if level > 0 and level < minLevel then pass = false end
+                end
+            else
+                pass = true
             end
             if pass then
                 kept[#kept + 1] = id
@@ -391,7 +422,7 @@ local function applyFilterAndSort()
 
         -- Sort only the individuals, and only within the slots they already occupy,
         -- so Blizzard's placement of the groups section is left untouched.
-        if s.sortBy == "role" or s.sortBy == "level" or s.sortBy == "class" then
+        if filtering and (s.sortBy == "role" or s.sortBy == "level" or s.sortBy == "class") then
             local slots, people = {}, {}
             for i, id in ipairs(kept) do
                 if not meta[id].isGroup then
@@ -421,9 +452,7 @@ local function applyFilterAndSort()
             if meta[id].isGroup then nGroups = nGroups + 1 end
         end
         GroupFinder.counts = { groups = nGroups, players = #kept - nGroups }
-        f.results = kept
-        f.totalResults = #kept
-        if f.UpdateResults then f:UpdateResults() end
+        showResults(f, kept, meta)
         updateAllRows()
     end)
     busy = false
@@ -1141,17 +1170,14 @@ end
 -- the game's own code, so (unlike replacing the dropdown's menuGenerator, which tainted the group
 -- finder and broke the refresh button) nothing here spreads into Blizzard's execution.
 do
-    local dd
-
+    -- Only our own saved list changes here, and the clicked star repaints itself. This deliberately
+    -- calls nothing of Blizzard's (no GenerateMenu / CloseMenu / OpenMenu): running the dropdown's
+    -- own code from an addon click taints what it writes, and the group finder then refuses to
+    -- Search() when you list or join ("Multitool tried to call the protected function 'Search()'").
+    -- The Favorites section picks the change up the next time the game builds the menu.
     local function toggleFavorite(id)
         local favs = GroupFinder.settings.favorites
         favs[id] = (not favs[id]) or nil
-        if not dd then return end
-        -- the open menu's rows are reused as it rebuilds, which left stars pointing at the wrong
-        -- activity; close it, rebuild, and open it again so every row is drawn fresh
-        dd:CloseMenu()
-        dd:GenerateMenu()
-        C_Timer.After(0, function() pcall(dd.OpenMenu, dd) end)
     end
 
     local function hasAtlas(name)
@@ -1221,7 +1247,10 @@ do
             star.fallback:SetAllPoints()
             star:SetScript("OnClick", function(self)
                 refreshStar(self)
-                if self.id then toggleFavorite(self.id) end
+                if self.id then
+                    toggleFavorite(self.id)
+                    refreshStar(self)   -- repaint now; the Favorites section follows on the next menu build
+                end
             end)
             star:SetScript("OnEnter", function(self)
                 refreshStar(self)
@@ -1274,13 +1303,111 @@ do
 
     local registered
     local function install()
-        dd = _G.LFGBrowseFrameActivityDropdown
         if registered or not (Menu and Menu.ModifyMenu) then return registered or false end
         registered = true
         Menu.ModifyMenu("MENU_LFG_BROWSE_ACTIVITY", function(owner, root) pcall(modify, owner, root) end)
         return true
     end
     GroupFinder.InstallFavorites = install
+end
+
+-- /mtgf provider: what the result list's scroll box is really fed (element shapes, heading rows), so the
+-- filter can edit the list's data provider instead of writing LFGBrowseFrame.results. Run it with
+-- results showing, ideally with both groups and individual players in the list.
+do
+    local orig = SlashCmdList["MTGF"]
+    SlashCmdList["MTGF"] = function(input)
+        if (input or ""):lower() ~= "provider" then return orig(input) end
+        local o = {}
+        local ok, err = pcall(function()
+            local f = _G.LFGBrowseFrame
+            if not f then o[#o + 1] = "LFGBrowseFrame is nil" return end
+            local sb = f.ScrollBox
+            o[#o + 1] = "ScrollBox: " .. tostring(sb)
+            local dp = sb and sb.GetDataProvider and sb:GetDataProvider()
+            local okSize, size = pcall(function() return dp and dp.GetSize and dp:GetSize(false) end)
+            o[#o + 1] = "DataProvider: " .. tostring(dp) .. "  size=" .. tostring(okSize and size or "?")
+            -- A tree data provider: nodes carry the element data and may have child nodes (headings).
+            local n = 0
+            local function walk(node, depth)
+                local kids = node.GetNodes and node:GetNodes()
+                for _, child in ipairs(kids or {}) do
+                    n = n + 1
+                    if n <= 40 then
+                        local data = child.GetData and child:GetData()
+                        o[#o + 1] = ("%s[%d] %s"):format(("  "):rep(depth), n, dumpVal(data, 0))
+                    end
+                    walk(child, depth + 1)
+                end
+            end
+            local root = dp and (dp.GetRootNode and dp:GetRootNode() or dp.node)
+            if root then
+                o[#o + 1] = "root node: " .. tostring(root)
+                walk(root, 0)
+            elseif dp and dp.Enumerate then
+                for i, node in dp:Enumerate(nil, nil, false) do
+                    n = n + 1
+                    if n <= 40 then
+                        local data = type(node) == "table" and node.GetData and node:GetData() or node
+                        o[#o + 1] = ("[%s] %s"):format(tostring(i), dumpVal(data, 0))
+                    end
+                end
+            end
+            if n > 40 then o[#o + 1] = ("... %d elements in all"):format(n) end
+            o[#o + 1] = ("-- frame.results #=%s totalResults=%s"):format(tostring(f.results and #f.results), tostring(f.totalResults))
+            for i = 1, math.min(5, f.results and #f.results or 0) do
+                o[#o + 1] = ("frame.results[%d] = %s"):format(i, dumpVal(f.results[i], 0))
+            end
+            -- The frame's own methods and data fields, to see what rebuilds the list.
+            local fns, data = {}, {}
+            for k, v in pairs(f) do
+                if type(k) == "string" then
+                    if type(v) == "function" then fns[#fns + 1] = k
+                    elseif type(v) ~= "table" or not v.GetObjectType then data[#data + 1] = k .. "=" .. (type(v) == "table" and "{table}" or tostring(v)) end
+                end
+            end
+            table.sort(fns) table.sort(data)
+            o[#o + 1] = "-- frame methods: " .. table.concat(fns, ", ")
+            o[#o + 1] = "-- frame data: " .. table.concat(data, ", ")
+        end)
+        if not ok then o[#o + 1] = "error: " .. tostring(err) end
+        Multitool.ShowCopy(table.concat(o, "\n"))
+    end
+end
+
+-- /mtgf taint: which fields of the group finder's frames did an addon write (the "Search() blocked"
+-- error means secure code read something tainted). issecurevariable answers per field, and names the
+-- addon that tainted it. Run it after listing or joining, when the error has shown up.
+do
+    local orig = SlashCmdList["MTGF"]
+    SlashCmdList["MTGF"] = function(input)
+        if (input or ""):lower() ~= "taint" then return orig(input) end
+        local o = {}
+        local function scan(label, t)
+            if type(t) ~= "table" then return end
+            for k in pairs(t) do
+                if type(k) == "string" or type(k) == "number" then
+                    local secure, who = issecurevariable(t, k)
+                    if not secure then o[#o + 1] = ("%s.%s  tainted by %s"):format(label, tostring(k), tostring(who)) end
+                end
+            end
+        end
+        local names = { "LFGBrowseFrame", "LFGListingFrame", "LFGParentFrame", "LFGBrowseFrameActivityDropdown",
+            "LFGBrowseFrameCategoryDropdown" }
+        for _, n in ipairs(names) do
+            local f = _G[n]
+            scan(n, f)
+            if type(f) == "table" and f.ScrollBox then scan(n .. ".ScrollBox", f.ScrollBox) end
+        end
+        for k, v in pairs(_G) do
+            if type(k) == "string" and (k:find("^LFG") or k:find("^LFGBrowse")) then
+                local secure, who = issecurevariable(_G, k)
+                if not secure then o[#o + 1] = ("_G.%s  tainted by %s"):format(k, tostring(who)) end
+            end
+        end
+        if #o == 0 then o[1] = "nothing tainted found on the group finder frames" end
+        Multitool.ShowCopy(table.concat(o, "\n"))
+    end
 end
 
 local loader = CreateFrame("Frame")

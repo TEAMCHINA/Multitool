@@ -6,7 +6,7 @@ local _, ns = ...
 local Multitool = ns.Multitool
 
 local RecipeValue = Multitool:RegisterModule("RecipeValue", {
-    desc = "Recipe tooltips show craft cost and auction value of the result (needs Auctionator; /mtrecipe dumps data).",
+    desc = "Recipe tooltips show craft cost and auction value of the result; gear tooltips show disenchant odds and value (needs Auctionator; /mtrecipe dumps data).",
 })
 
 local CALLER = "Multitool"
@@ -150,8 +150,12 @@ local function onItemTooltip(tooltip, data)
     end
     if not item then return end
     lastItem = item   -- whatever it is, so /mtrecipe can say what the hook saw
-    local classID = select(6, C_Item.GetItemInfoInstant(item))
-    if classID ~= RECIPE_CLASS then return end
+    local itemID, _, _, _, _, classID = C_Item.GetItemInfoInstant(item)
+    if classID ~= RECIPE_CLASS then
+        -- Any other item: disenchantable gear gets the odds and prices of what it breaks into.
+        if itemID and pcall(addDisenchant, tooltip, itemID) then tooltip:Show() end
+        return
+    end
     local ok, r = pcall(analyse, item, data)
     if not ok or not r then return end
     tooltip:AddLine(" ")

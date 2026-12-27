@@ -48,7 +48,7 @@ Key binding: **Key Bindings → AddOns → Multitool → Toggle auction search**
 | Module | What it does |
 | --- | --- |
 | **AuctionSearch** | Search Auctionator's saved scan data by item name: last-scan price, 3 and 7 day averages, number listed and data age. Each gear suffix is its own row. `/mtah` (or the key binding) toggles the window; `/mtah flurry axe` opens it with a search. `/mtah debug` shows its state. |
-| **RecipeValue** | Pattern tooltips show craft cost, the crafted item's vendor price, its auction price with the number currently listed, the AH cut and profit. `/mtrecipe` dumps the data the game reports for the last pattern hovered. |
+| **RecipeValue** | Pattern tooltips show craft cost, the crafted item's vendor price, its auction price with the number currently listed, the AH cut and profit. Tooltips of disenchantable gear (uncommon and up) show the chance, quantity and Auctionator price of each material and the average disenchant value. `/mtrecipe` dumps the data the game reports for the last pattern hovered. |
 | **WaylaidCrates** | Waylaid Crate tooltips list every item that can fill the crate with its auction price for the whole stack, cheapest in green. `/mtcrate` explains why a fill has no price. |
 | **AHWatcher** | While the auction house is open, searches for one item every so often and sounds a warning when it appears at or below your price. Panel sits beside the Buy tab. |
 
@@ -84,6 +84,7 @@ Key binding: **Key Bindings → AddOns → Multitool → Toggle auction search**
 | **SaltShaker** | Warns when the Salt Shaker is off cooldown and you are in a rest area. `/mtss` tests the warning. |
 | **RestIndicator** | Shows "Resting..." at the top of the screen in a rest area. |
 | **GoldTracker** | Gold gained, time and gold per hour since login. `/mtgt [show\|hide\|reset]`; with no argument it toggles the window. |
+| **XPTracker** | Like the gold tracker, for experience: XP gained, time and XP per hour, plus the last 5 kills with mob level, name, XP given and how many such kills a level would take. Hidden by default at level 60. `/mtxp [show\|hide\|reset]`; with no argument it toggles the window. |
 | **MobScanner** | Type a creature name into the strip under the world map (M) and press Scan. As you move, the units the game shows you are checked against it, and when a living one turns up you get the klaxon and a line at the top of the screen. A minimap button shows scanning (click to stop). |
 
 ### Interface helpers
@@ -109,6 +110,7 @@ Diagnostic commands open Multitool's copy window (select all, copy, paste) inste
 | `/mtgf` | GroupFinder | Debug probe: lists the group finder API (`/mtgf api`) and what the game reports for listings |
 | `/mtgf members` | GroupFinder | Debug: dumps each result's role summary and member data |
 | `/mtgt [show\|hide\|reset]` | GoldTracker | Shows, hides or resets the gold tracker; with no argument toggles the window |
+| `/mtxp [show\|hide\|reset]` | XPTracker | Shows, hides or resets the XP tracker; with no argument toggles the window |
 | `/mticons dump` | MacroIcons | Developer: saves the client's icon lists for `tools/gen-macro-icons.js` (then `/reload`) |
 | `/mtlr` | LootReminder | Plays the loot reminder as a test ("Test Boss") |
 | `/mtmail` | MailDigest | Opens the mail digest window |

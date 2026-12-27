@@ -24,6 +24,7 @@ Modules\AutoFlight.lua
 Modules\NextFlight.lua
 Modules\SaltShaker.lua
 Modules\GoldTracker.lua
+Modules\XPTracker.lua
 Modules\RestIndicator.lua
 Modules\MobScanner.lua
 Modules\AHWatcher.lua

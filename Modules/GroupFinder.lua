@@ -1392,8 +1392,12 @@ do
                 end
             end
         end
-        local names = { "LFGBrowseFrame", "LFGListingFrame", "LFGParentFrame", "LFGBrowseFrameActivityDropdown",
-            "LFGBrowseFrameCategoryDropdown" }
+        -- every LFG* global table (frames, mixins, dropdowns), not just the browse frame
+        local names = {}
+        for k, v in pairs(_G) do
+            if type(k) == "string" and k:find("^LFG") and type(v) == "table" then names[#names + 1] = k end
+        end
+        table.sort(names)
         for _, n in ipairs(names) do
             local f = _G[n]
             scan(n, f)

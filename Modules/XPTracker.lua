@@ -19,8 +19,12 @@ local TITLE_H = 20
 local ROW_H = 14
 
 local startTime, pausedTime
-local gained = 0
+local gained = 0          -- all XP gained this run, rested bonus included
+local bonusGained = 0     -- the part of it that was rested bonus (from kill messages)
+local restedBase, restedBonus = 0, 0   -- base and bonus of the kills that had a bonus: the bonus ratio
 local lastXP, lastMax, lastLevel
+local lastDelta, lastDeltaTime   -- the last XP bar jump, to tell whether a kill message's number includes the bonus
+local lastMsg                    -- last kill message and what was read from it, for /mtxp debug
 local ring = {}   -- the last KILLS distinct mobs killed, newest first (ring[1] is the top row)
 local mobLevels = {}                          -- mob name -> level, learnt from target / mouseover / nameplates
 local killPattern
@@ -53,7 +57,7 @@ end
 local function reset()
     startTime = GetTime()
     pausedTime = nil
-    gained = 0
+    gained, bonusGained, restedBase, restedBonus = 0, 0, 0, 0
     wipe(ring)
     if frame then frame.pause:SetPaused(false) end
 end
@@ -69,14 +73,67 @@ local function togglePause()
     end
 end
 
-local function addKill(name, xp)
+-- Kill message in, kill out: the number in the message is read as the total (base + rested bonus);
+-- if the XP bar's jump shows it was only the base, the bonus is added on top.
+local function addKill(name, amount, bonus)
+    bonus = bonus or 0
+    local total = amount
+    if bonus > 0 and lastDelta and lastDeltaTime and GetTime() - lastDeltaTime < 1 and lastDelta == amount + bonus then
+        total = amount + bonus
+    end
+    local base = math.max(total - bonus, 0)
+    if not pausedTime and bonus > 0 then
+        bonusGained = bonusGained + bonus
+        restedBase, restedBonus = restedBase + base, restedBonus + bonus
+    end
     local lvl = mobLevels[name]
     -- Same mob (name and level) already listed: drop the old entry so the new one takes the top row.
     for i = #ring, 1, -1 do
         if ring[i].name == name and ring[i].level == lvl then table.remove(ring, i) end
     end
-    table.insert(ring, 1, { level = lvl, name = name, xp = xp })
+    table.insert(ring, 1, { level = lvl, name = name, base = base, bonus = bonus })
     ring[KILLS + 1] = nil   -- the oldest falls off the end
+end
+
+-- Rested XP is real XP, but it runs out. Rested kills give base*(1+k) and use up base*k of the pool,
+-- k being bonus/base (1.0 until a rested kill shows otherwise). So the projection runs at the boosted
+-- rate until the pool is spent and at the base rate after, instead of averaging the boost forever.
+local function ratio()
+    return restedBase > 0 and restedBonus / restedBase or 1
+end
+
+local function pool()
+    return (GetXPExhaustion and GetXPExhaustion()) or 0
+end
+
+-- Seconds to earn `remaining` XP when base (non-bonus) XP arrives at baseRate per second.
+local function secondsToLevel(remaining, baseRate)
+    if baseRate <= 0 or remaining <= 0 then return nil end
+    local P, k = pool(), ratio()
+    if P <= 0 or k <= 0 then return remaining / baseRate end
+    local phaseTotal = P * (1 + k) / k          -- XP the rest of the pool is worth, bonus included
+    if remaining <= phaseTotal then return remaining / (1 + k) / baseRate end
+    return (P / k + (remaining - phaseTotal)) / baseRate
+end
+
+-- Kills like this one to earn `remaining`, with the same pool logic (bonus per kill from the row,
+-- or the run's ratio for a row from before the pool existed / after it ran dry).
+local function killsToLevel(remaining, base, bonus)
+    if base <= 0 or remaining <= 0 then return nil end
+    local P = pool()
+    if P <= 0 then return math.ceil(remaining / base) end
+    if bonus <= 0 then bonus = base * ratio() end
+    if bonus <= 0 then return math.ceil(remaining / base) end
+    local rested = P / bonus                      -- kills the pool lasts
+    local phaseTotal = rested * (base + bonus)
+    if remaining <= phaseTotal then return math.ceil(remaining / (base + bonus)) end
+    return math.ceil(rested + (remaining - phaseTotal) / base)
+end
+
+local function duration(sec)
+    local mins = math.ceil(sec / 60)
+    local h, m = math.floor(mins / 60), mins % 60
+    return h > 0 and ("%dhr %dm"):format(h, m) or ("%dm"):format(m)
 end
 
 local function update()
@@ -87,13 +144,9 @@ local function update()
     -- Under a few seconds the rate is meaningless noise.
     local remaining = (UnitXPMax("player") or 0) - (UnitXP("player") or 0)
     if elapsed >= 5 then
-        local perSec = gained / elapsed
-        local text = thousands(perSec * 3600) .. " XP/hr"
-        if perSec > 0 and remaining > 0 then
-            local mins = math.ceil(remaining / perSec / 60)
-            local h, m = math.floor(mins / 60), mins % 60
-            text = text .. (" (%s to level)"):format(h > 0 and ("%dhr %dm"):format(h, m) or ("%dm"):format(m))
-        end
+        local text = thousands(gained / elapsed * 3600) .. " XP/hr"
+        local sec = secondsToLevel(remaining, math.max(gained - bonusGained, 0) / elapsed)
+        if sec then text = text .. (" (%s to level)"):format(duration(sec)) end
         frame.rate:SetText(text)
     else
         frame.rate:SetText("--")
@@ -105,8 +158,11 @@ local function update()
             local lvl = k.level
             row.lvl:SetText(lvl and (lvl > 0 and lvl or "??") or "?")
             row.name:SetText(k.name)
-            row.xp:SetText("+" .. thousands(k.xp))
-            row.need:SetText(k.xp > 0 and remaining > 0 and thousands(math.ceil(remaining / k.xp)) or "-")
+            -- Light blue when the kill had a rested bonus.
+            local text = "+" .. thousands(k.base + k.bonus)
+            row.xp:SetText(k.bonus > 0 and ("|cff66ccff" .. text .. "|r") or text)
+            local n = killsToLevel(remaining, k.base, k.bonus)
+            row.need:SetText(n and thousands(n) or "-")
         else
             row.lvl:SetText("") row.name:SetText("") row.xp:SetText("") row.need:SetText("")
         end
@@ -186,6 +242,26 @@ local function build()
     f.rate = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     f.rate:SetPoint("TOPRIGHT", -9, -(TITLE_H + 34))
     f.rate:SetJustifyH("RIGHT")
+    -- Hover the rate for the rested split.
+    local rateHit = CreateFrame("Frame", nil, f)
+    rateHit:SetAllPoints(f.rate)
+    rateHit:EnableMouse(true)
+    rateHit:SetScript("OnEnter", function(self)
+        local elapsed = (pausedTime or GetTime()) - startTime
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText("XP rate")
+        if elapsed >= 5 then
+            local base = math.max(gained - bonusGained, 0)
+            GameTooltip:AddDoubleLine("Actual", thousands(gained / elapsed * 3600) .. " XP/hr", 1, 1, 1, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Without rested bonus", thousands(base / elapsed * 3600) .. " XP/hr", 1, 1, 1, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Rested bonus so far", thousands(bonusGained) .. " XP", 0.4, 0.8, 1, 0.4, 0.8, 1)
+        end
+        local P = pool()
+        GameTooltip:AddDoubleLine("Rested pool left", thousands(P) .. " XP", 0.4, 0.8, 1, 0.4, 0.8, 1)
+        GameTooltip:AddLine("Time to level counts the bonus only while the pool lasts.", 0.7, 0.7, 0.7, true)
+        GameTooltip:Show()
+    end)
+    rateHit:SetScript("OnLeave", GameTooltip_Hide)
 
     -- Column headings, then the kill rows (newest first).
     local function cell(y, template, justify, left, right)
@@ -236,10 +312,13 @@ end
 
 local function onXPUpdate()
     local xp, max, level = UnitXP("player"), UnitXPMax("player"), UnitLevel("player")
-    if lastXP and not pausedTime then
+    if lastXP then
         local delta = xp - lastXP
         if level > lastLevel then delta = (lastMax - lastXP) + xp end   -- levelled up: count the rest of the old bar
-        if delta > 0 then gained = gained + delta end
+        if delta > 0 then
+            lastDelta, lastDeltaTime = delta, GetTime()
+            if not pausedTime then gained = gained + delta end
+        end
     end
     lastXP, lastMax, lastLevel = xp, max, level
 end
@@ -266,7 +345,12 @@ function XPTracker:OnInit()
             local msg = plain(arg1)
             local name, amount
             if type(msg) == "string" then name, amount = msg:match(killPattern) end
-            if name and amount then addKill(name, tonumber(amount)) end
+            if name and amount then
+                -- "(+60 exp Rested bonus)": the sign is what marks a bonus (a raid penalty reads "-")
+                local bonus = tonumber(msg:match("%(%+(%d+)")) or 0
+                lastMsg = ("%s  ->  amount=%s bonus=%s"):format(msg, amount, bonus)
+                addKill(name, tonumber(amount), bonus)
+            end
         elseif event == "PLAYER_TARGET_CHANGED" then
             learnLevel("target")
         elseif event == "UPDATE_MOUSEOVER_UNIT" then
@@ -301,9 +385,14 @@ SlashCmdList["MTXP"] = function(arg)
         setShown(false)
     elseif arg == "reset" then
         reset() update()
+    elseif arg == "debug" then
+        -- Check the rested logic against the game: the last kill message as read, and what the pool does.
+        Multitool.Print("last kill: " .. (lastMsg or "none yet"))
+        Multitool.Print(("last XP bar jump: %s; rested pool now: %s; bonus ratio %.2f (%d bonus on %d base)")
+            :format(tostring(lastDelta), tostring(GetXPExhaustion and GetXPExhaustion()), ratio(), restedBonus, restedBase))
     elseif arg == "" then
         setShown(not frame:IsShown())
     else
-        Multitool.Print("usage: /mtxp [show|hide|reset]")
+        Multitool.Print("usage: /mtxp [show|hide|reset|debug]")
     end
 end

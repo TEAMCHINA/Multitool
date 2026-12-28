@@ -84,7 +84,7 @@ Key binding: **Key Bindings → AddOns → Multitool → Toggle auction search**
 | **SaltShaker** | Warns when the Salt Shaker is off cooldown and you are in a rest area. `/mtss` tests the warning. |
 | **RestIndicator** | Shows "Resting..." at the top of the screen in a rest area. |
 | **GoldTracker** | Gold gained, time and gold per hour since login. `/mtgt [show\|hide\|reset]`; with no argument it toggles the window. |
-| **XPTracker** | Like the gold tracker, for experience: XP gained, time and XP per hour, plus the last 5 kills with mob level, name, XP given and how many such kills a level would take. Hidden by default at level 60. `/mtxp [show\|hide\|reset]`; with no argument it toggles the window. |
+| **XPTracker** | Like the gold tracker, for experience: XP gained, time and XP per hour, plus the last 5 kills with mob level, name, XP given and how many such kills a level would take. Rested XP is tracked separately: kills with a bonus show in light blue, the rate tooltip splits it out, and time and kills to level count the bonus only while the rested pool lasts. Hidden by default at level 60. `/mtxp [show\|hide\|reset\|debug]`; with no argument it toggles the window. |
 | **MobScanner** | Type a creature name into the strip under the world map (M) and press Scan. As you move, the units the game shows you are checked against it, and when a living one turns up you get the klaxon and a line at the top of the screen. A minimap button shows scanning (click to stop). |
 
 ### Interface helpers
@@ -110,7 +110,7 @@ Diagnostic commands open Multitool's copy window (select all, copy, paste) inste
 | `/mtgf` | GroupFinder | Debug probe: lists the group finder API (`/mtgf api`) and what the game reports for listings |
 | `/mtgf members` | GroupFinder | Debug: dumps each result's role summary and member data |
 | `/mtgt [show\|hide\|reset]` | GoldTracker | Shows, hides or resets the gold tracker; with no argument toggles the window |
-| `/mtxp [show\|hide\|reset]` | XPTracker | Shows, hides or resets the XP tracker; with no argument toggles the window |
+| `/mtxp [show\|hide\|reset\|debug]` | XPTracker | Shows, hides or resets the XP tracker; with no argument toggles the window; `debug` prints how the last kill message and rested pool were read |
 | `/mticons dump` | MacroIcons | Developer: saves the client's icon lists for `tools/gen-macro-icons.js` (then `/reload`) |
 | `/mtlr` | LootReminder | Plays the loot reminder as a test ("Test Boss") |
 | `/mtmail` | MailDigest | Opens the mail digest window |

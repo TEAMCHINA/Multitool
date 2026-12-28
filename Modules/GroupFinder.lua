@@ -153,7 +153,11 @@ SlashCmdList["MTGF"] = function(input)
             showCopy(GroupFinder.menuDebug or "open the activity dropdown first, then run this again")
             return
         end
-        if val == "on" or val == "off" then settings.favoritesOn = (val == "on") end
+        if val == "on" or val == "off" then
+            settings.favoritesOn = (val == "on")
+            Multitool.Print("favorites turned " .. val .. ": /reload to apply (the menu hook can't be removed in-session)")
+            return
+        end
         Multitool.Print("favorites are " .. (settings.favoritesOn == false and "off" or "on"))
         return
     end
@@ -1304,6 +1308,9 @@ do
     local registered
     local function install()
         if registered or not (Menu and Menu.ModifyMenu) then return registered or false end
+        -- Menu.ModifyMenu can't be undone, so with favorites off it is never registered at all: the
+        -- game's menu code then never calls into this addon (turn favorites on or off, then /reload).
+        if GroupFinder.settings.favoritesOn == false then return false end
         registered = true
         Menu.ModifyMenu("MENU_LFG_BROWSE_ACTIVITY", function(owner, root) pcall(modify, owner, root) end)
         return true

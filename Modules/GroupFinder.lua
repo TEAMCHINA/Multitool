@@ -155,7 +155,7 @@ SlashCmdList["MTGF"] = function(input)
         end
         if val == "on" or val == "off" then
             settings.favoritesOn = (val == "on")
-            Multitool.Print("favorites turned " .. val .. ": /reload to apply (the menu hook can't be removed in-session)")
+            Multitool.Print("favorites turned " .. val .. " (takes effect the next time the activity menu opens)")
             return
         end
         Multitool.Print("favorites are " .. (settings.favoritesOn == false and "off" or "on"))
@@ -1095,6 +1095,72 @@ do
     end
 end
 
+-- /mtgf menurows: how an OPEN dropdown menu is laid out, to see whether its real row frames can be
+-- reordered / decorated from outside (no changes to the menu's descriptions, which taints the dropdown).
+-- Type it, open the activity dropdown and rest the mouse on a row; 5 seconds later the frames are dumped.
+do
+    local orig = SlashCmdList["MTGF"]
+    SlashCmdList["MTGF"] = function(input)
+        if (input or ""):lower() ~= "menurows" then return orig(input) end
+        Multitool.Print("menurows: open the activity dropdown and rest the mouse on a row (5 seconds)")
+        C_Timer.After(5, function()
+            local o = {}
+            local ok, err = pcall(function()
+                local focus = GetMouseFoci and GetMouseFoci()[1] or GetMouseFocus and GetMouseFocus()
+                if not focus then o[#o + 1] = "nothing under the mouse" return end
+                local function pts(fr)
+                    local t = {}
+                    for i = 1, fr:GetNumPoints() do
+                        local p, rel, rp, x, y = fr:GetPoint(i)
+                        t[#t + 1] = ("%s>%s:%s(%.0f,%.0f)"):format(p, rel and (rel:GetName() or rel:GetObjectType()) or "nil", rp, x or 0, y or 0)
+                    end
+                    return table.concat(t, " ")
+                end
+                local function describeFrame(fr, label)
+                    o[#o + 1] = ("%s: name=%s type=%s size=%.0fx%.0f level=%d strata=%s shown=%s  points: %s"):format(label,
+                        tostring(fr:GetName()), fr:GetObjectType(), fr:GetWidth(), fr:GetHeight(), fr:GetFrameLevel(), fr:GetFrameStrata(),
+                        tostring(fr:IsShown()), pts(fr))
+                    local ks = {}
+                    for k, v in pairs(fr) do
+                        if type(k) == "string" and type(v) ~= "function" then
+                            ks[#ks + 1] = k .. "=" .. (type(v) == "table" and (v.GetObjectType and ("<" .. v:GetObjectType() .. ">") or "{table}") or tostring(v))
+                        end
+                    end
+                    table.sort(ks)
+                    o[#o + 1] = "   fields: " .. table.concat(ks, ", ")
+                end
+                local fr, depth = focus, 0
+                while fr and depth < 5 do
+                    describeFrame(fr, "level " .. depth .. (depth == 0 and " (under mouse)" or ""))
+                    fr = fr:GetParent()
+                    depth = depth + 1
+                end
+                -- the siblings of the frame under the mouse: the other rows
+                local parent = focus:GetParent()
+                if parent then
+                    local n = 0
+                    for i, c in ipairs({ parent:GetChildren() }) do
+                        n = n + 1
+                        if n <= 14 then
+                            local desc = c.GetElementDescription and c:GetElementDescription()
+                            local text = desc and desc.text
+                            local fs = c.fontString and c.fontString.GetText and c.fontString:GetText()
+                            o[#o + 1] = ("  sibling %d: %s size=%.0fx%.0f shown=%s top=%s desc.text=%s fontString=%s data=%s points: %s"):format(i,
+                                c:GetObjectType(), c:GetWidth(), c:GetHeight(), tostring(c:IsShown()), tostring(c:GetTop() and math.floor(c:GetTop())),
+                                tostring(text), tostring(fs), tostring(desc and desc.data), pts(c))
+                        end
+                    end
+                    o[#o + 1] = "siblings in all: " .. n
+                end
+                local desc = focus.GetElementDescription and focus:GetElementDescription()
+                o[#o + 1] = "row under mouse has GetElementDescription: " .. tostring(desc ~= nil)
+            end)
+            if not ok then o[#o + 1] = "error: " .. tostring(err) end
+            Multitool.ShowCopy(table.concat(o, "\n"))
+        end)
+    end
+end
+
 -- /mtgf menu: the next dropdown menu that opens is described in the copy window (owner, tag and
 -- the first entries), so the activity menu's structure can be seen.
 do
@@ -1170,19 +1236,17 @@ end
 
 -- Favorite activities: starred activities are listed first in the activity dropdown, under a "Favorites"
 -- title, and each activity row gets a star at its right edge to turn the favorite on and off.
--- This uses Menu.ModifyMenu, the game's hook for addons to change a menu: its callback runs apart from
--- the game's own code, so (unlike replacing the dropdown's menuGenerator, which tainted the group
--- finder and broke the refresh button) nothing here spreads into Blizzard's execution.
+-- Nothing here touches the game's menu DATA. Changing a row's description (AddInitializer) or the menu's
+-- element list (Menu.ModifyMenu / Insert) writes our values into tables Blizzard's own code later reads,
+-- which taints the dropdown (ActivityDropdown.text) and makes the group finder's Search() fail after
+-- you change the category or join a group. Instead, once the menu has opened and been laid out, we only
+-- work on its frames: the real row buttons of starred activities are re-anchored to the top (clicking
+-- them is still Blizzard's own, secure handler) and the stars are our own little frames on top of rows.
 do
-    -- Only our own saved list changes here, and the clicked star repaints itself. This deliberately
-    -- calls nothing of Blizzard's (no GenerateMenu / CloseMenu / OpenMenu): running the dropdown's
-    -- own code from an addon click taints what it writes, and the group finder then refuses to
-    -- Search() when you list or join ("Multitool tried to call the protected function 'Search()'").
-    -- The Favorites section picks the change up the next time the game builds the menu.
-    local function toggleFavorite(id)
-        local favs = GroupFinder.settings.favorites
-        favs[id] = (not favs[id]) or nil
-    end
+    local HEAD_H = 26
+    local FOOT_H = 10   -- the rule under the last favorite
+    local stars = setmetatable({}, { __mode = "k" })    -- row frame -> its star
+    local state = setmetatable({}, { __mode = "k" })    -- menu frame -> { rows = ordered rows, header, baseHeight }
 
     local function hasAtlas(name)
         return C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(name) ~= nil
@@ -1206,23 +1270,28 @@ do
         end
     end
 
+    local function enabled()
+        return active and GroupFinder.settings.favoritesOn ~= false
+    end
+
+    local function descOf(row)
+        return row.GetElementDescription and row:GetElementDescription() or nil
+    end
+
     -- an activity row is a checkbox whose text is indented; the group header ("Dungeons") is not
     local function rowID(d)
-        if type(d) == "table" and (d.isCheckbox or d.multitoolFavorite) and type(d.text) == "string" and d.text:find("^%s") then
+        if type(d) == "table" and d.isCheckbox and type(d.text) == "string" and d.text:find("^%s") then
             return d.data
         end
     end
 
-    -- Menu rows are reused, so a star never trusts what it was last given: it asks its row which
-    -- description it is showing now (falling back to the one the initializer saw) every time.
-    local function starDesc(star)
-        local row = star:GetParent()
-        local d = row.GetElementDescription and row:GetElementDescription()
-        return d or star.desc
-    end
+    local layout   -- defined below; re-orders the open menu
 
+    -- Menu rows are pooled and reused, so a star never trusts what it was last given: it asks its row
+    -- which activity it is showing now every time.
     local function refreshStar(star)
-        local id = rowID(starDesc(star))
+        local row = star:GetParent()
+        local id = enabled() and rowID(descOf(row)) or nil
         star.id = id
         if not id then
             star.shown = nil
@@ -1237,10 +1306,10 @@ do
         star:Show()
     end
 
-    local function starInit(button, description)
-        local star = button.MultitoolStar
+    local function attachStar(row)
+        local star = stars[row]
         if not star then
-            star = CreateFrame("Button", nil, button)
+            star = CreateFrame("Button", nil, row)
             star:SetSize(16, 16)
             -- the row keeps its hover highlight while the pointer is over the star
             if star.SetPropagateMouseMotion then star:SetPropagateMouseMotion(true) end
@@ -1251,10 +1320,12 @@ do
             star.fallback:SetAllPoints()
             star:SetScript("OnClick", function(self)
                 refreshStar(self)
-                if self.id then
-                    toggleFavorite(self.id)
-                    refreshStar(self)   -- repaint now; the Favorites section follows on the next menu build
-                end
+                if not self.id then return end
+                local favs = GroupFinder.settings.favorites
+                favs[self.id] = (not favs[self.id]) or nil
+                refreshStar(self)
+                -- move the row up or back down right away (frames only: nothing of Blizzard's is called)
+                pcall(layout, self:GetParent():GetParent())
             end)
             star:SetScript("OnEnter", function(self)
                 refreshStar(self)
@@ -1266,53 +1337,176 @@ do
             end)
             star:SetScript("OnLeave", GameTooltip_Hide)
             star:SetScript("OnUpdate", refreshStar)   -- cheap: repaints only when the row changed
-            button.MultitoolStar = star
+            stars[row] = star
         end
-        star.desc = description
         refreshStar(star)
     end
 
-    -- The menu object offers Insert but no way to remove or reorder rows, so the Favorites section is a
-    -- copy of the starred rows placed above the normal list (the originals stay where they were).
-    local warned
-    local function modify(owner, root)
-        if not active or GroupFinder.settings.favoritesOn == false then return end
-        local favs = GroupFinder.settings.favorites
+    -- The menu's rows in the order the game laid them out. Only valid while the game's own layout is in
+    -- place (a fresh open, or right after it has re-laid the menu out), never after we have moved rows.
+    local function menuRows(menu, st)
         local rows = {}
-        for _, d in root:EnumerateElementDescriptions() do
-            local id = rowID(d)
-            if id then
-                if d.AddInitializer then d:AddInitializer(starInit) end
-                if favs[id] then rows[#rows + 1] = d end
-            end
+        for _, c in ipairs({ menu:GetChildren() }) do
+            if c:IsShown() and descOf(c) then rows[#rows + 1] = c end
         end
-        if #rows == 0 then return end
-        local ok, err = pcall(function()
-            local pos = 1
-            root:Insert(MenuUtil.CreateTitle("Favorites"), pos); pos = pos + 1
-            for _, d in ipairs(rows) do
-                local clone = MenuUtil.CreateCheckbox(d.text, d.isSelected, function() end, d.data)
-                if clone.SetResponder and d.responder then clone:SetResponder(d.responder) end
-                clone.multitoolFavorite = true
-                clone:AddInitializer(starInit)
-                root:Insert(clone, pos); pos = pos + 1
+        table.sort(rows, function(a, b) return (a:GetTop() or -1) > (b:GetTop() or -1) end)
+        st.rows = rows
+        -- the height the game gave the menu: if it is still the one we set, the game never reset it
+        if menu:GetHeight() ~= st.setHeight then st.baseHeight = menu:GetHeight() end
+        return rows
+    end
+
+    local hookedHide = setmetatable({}, { __mode = "k" })
+
+    -- Selecting a checkbox makes the game lay the menu out again, which undoes our anchors. While the
+    -- Favorites title is up it checks (every frame, only while the menu is open) that the rows are still
+    -- where we put them, and redoes the arrangement if not.
+    local function intact(st)
+        for _, e in ipairs(st.expect or {}) do
+            local ok, _, rel = pcall(e.row.GetPoint, e.row, 1)
+            if not ok or rel ~= e.rel or not e.row:IsShown() then return false end
+        end
+        return true
+    end
+
+    local function makeHeader(menu)
+        local h = CreateFrame("Frame", nil, menu)
+        h:SetHeight(HEAD_H)
+        h.label = h:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        h.label:SetPoint("LEFT", 2, 3)
+        h.label:SetText("Favorites")
+        h.line = h:CreateTexture(nil, "ARTWORK")
+        h.line:SetColorTexture(0.5, 0.5, 0.5, 0.5)
+        h.line:SetPoint("BOTTOMLEFT", 0, 3)
+        h.line:SetPoint("BOTTOMRIGHT", 0, 3)
+        h.line:SetHeight(1)
+        -- the rule that closes the section, under the last favorite (child of the title, so it shows and
+        -- hides with it; its place in the row chain is set in layout)
+        h.footer = CreateFrame("Frame", nil, h)
+        h.footer:SetHeight(FOOT_H)
+        h.footer.line = h.footer:CreateTexture(nil, "ARTWORK")
+        h.footer.line:SetColorTexture(0.5, 0.5, 0.5, 0.5)
+        h.footer.line:SetPoint("LEFT", 0, 0)
+        h.footer.line:SetPoint("RIGHT", 0, 0)
+        h.footer.line:SetHeight(1)
+        h:SetScript("OnUpdate", function(self)
+            local st = state[menu]
+            if st and st.moved and not intact(st) then
+                st.rows = nil   -- the game laid the rows out again: read them fresh
+                pcall(layout, menu)
             end
-            root:Insert(MenuUtil.CreateDivider(), pos)
         end)
-        if not ok and not warned then
-            warned = true
-            Multitool.Print("favorites: couldn't add the Favorites section: " .. tostring(err))
+        return h
+    end
+
+    function layout(menu)
+        if not (menu and menu:IsShown()) then return end
+        local st = state[menu]
+        if not st then st = {} state[menu] = st end
+        -- this menu frame is reused for other dropdowns (the category menu): the title must not follow it
+        if not hookedHide[menu] then
+            hookedHide[menu] = true
+            menu:HookScript("OnHide", function()
+                local s2 = state[menu]
+                if s2 and s2.header then s2.header:Hide() end
+                state[menu] = nil
+            end)
         end
+        local rows = st.rows or menuRows(menu, st)
+        if #rows == 0 then return end
+        local favs = GroupFinder.settings.favorites
+        local fav, rest = {}, {}
+        for _, row in ipairs(rows) do
+            local id = rowID(descOf(row))
+            if id then attachStar(row) end
+            if id and enabled() and favs[id] then fav[#fav + 1] = row else rest[#rest + 1] = row end
+        end
+        if #fav == 0 and not st.moved then return end   -- nothing to change, leave the game's layout alone
+        st.moved = true
+        st.expect = {}
+        local function put(row, rel, x, y)
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", rel, rel == menu and "TOPLEFT" or "BOTTOMLEFT", x, y)
+            st.expect[#st.expect + 1] = { row = row, rel = rel }
+        end
+        -- The group's own checkbox row ("Dungeons") stays first: it is the parent of the activities, so
+        -- the Favorites section sits under it and checking a favorite updates the row above it.
+        local lead
+        if #fav > 0 and rest[1] and not rowID(descOf(rest[1])) then lead = table.remove(rest, 1) end
+        local prev
+        if lead then
+            put(lead, menu, 8, -8)
+            prev = lead
+        end
+        if #fav > 0 then
+            local header = st.header or makeHeader(menu)
+            st.header = header
+            header:SetWidth(rows[1]:GetWidth())
+            header:ClearAllPoints()
+            if prev then header:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", 0, 0)
+            else header:SetPoint("TOPLEFT", menu, "TOPLEFT", 8, -8) end
+            st.expect[#st.expect + 1] = { row = header, rel = prev or menu }
+            -- same font as the rows' own text, so the title is no smaller than what it sits above
+            local sample = (lead or rows[1]).fontString
+            if sample and sample.GetFont then
+                local font, size, flags = sample:GetFont()
+                if font and size then header.label:SetFont(font, size, flags) end
+            end
+            header:Show()
+            prev = header
+            for _, row in ipairs(fav) do
+                put(row, prev, 0, 0)
+                prev = row
+            end
+            local footer = header.footer
+            footer:SetWidth(rows[1]:GetWidth())
+            footer:ClearAllPoints()
+            footer:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", 0, 0)
+            st.expect[#st.expect + 1] = { row = footer, rel = prev }
+            prev = footer
+        elseif st.header then
+            st.header:Hide()
+        end
+        for _, row in ipairs(rest) do
+            if prev then put(row, prev, 0, 0) else put(row, menu, 8, -8) end
+            prev = row
+        end
+        -- the rows are in the same menu, just reordered; the Favorites title and its closing rule add their heights
+        st.setHeight = st.baseHeight + (#fav > 0 and (HEAD_H + FOOT_H) or 0)
+        menu:SetHeight(st.setHeight)
+        if #fav == 0 then st.moved = false end   -- back to the game's own layout: nothing left to guard
+    end
+
+    -- The open menu is a frame with no parent, anchored under the dropdown that opened it.
+    local function findMenu(owner)
+        local fr = EnumerateFrames()
+        while fr do
+            if fr.isMenuProxy and fr:IsShown() then
+                local ok, _, rel = pcall(fr.GetPoint, fr, 1)
+                if ok and rel == owner then return fr end
+            end
+            fr = EnumerateFrames(fr)
+        end
+    end
+
+    local function onOpen(_, owner)
+        -- next frame, once the game has laid the menu out
+        C_Timer.After(0, function()
+            local menu = findMenu(owner)
+            if not menu then return end
+            local st = state[menu]
+            if st and st.header then st.header:Hide() end   -- never carry our title into another dropdown's menu
+            state[menu] = nil   -- a new open: start from the game's fresh layout
+            if enabled() and owner == _G.LFGBrowseFrameActivityDropdown then pcall(layout, menu) end
+        end)
     end
 
     local registered
     local function install()
-        if registered or not (Menu and Menu.ModifyMenu) then return registered or false end
-        -- Menu.ModifyMenu can't be undone, so with favorites off it is never registered at all: the
-        -- game's menu code then never calls into this addon (turn favorites on or off, then /reload).
-        if GroupFinder.settings.favoritesOn == false then return false end
+        if registered then return true end
+        if not (Menu and Menu.GetManager) then return false end
         registered = true
-        Menu.ModifyMenu("MENU_LFG_BROWSE_ACTIVITY", function(owner, root) pcall(modify, owner, root) end)
+        hooksecurefunc(Menu.GetManager(), "OpenMenu", onOpen)
         return true
     end
     GroupFinder.InstallFavorites = install
